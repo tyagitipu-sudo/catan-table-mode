@@ -72,14 +72,30 @@ def anchors(verts):
 
 
 # --- Camera -------------------------------------------------------------------
-def capture(path, shutter):
-    cmd = [
-        "rpicam-still", "-n", "-t", "1200", "--width", str(WIDTH), "--height", str(HEIGHT),
-        "--shutter", str(shutter), "--gain", "1", "--awbgains", "1.5,1.5", "-o", str(path),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        sys.exit("Camera capture failed:\n" + res.stderr[-800:])
+CAM = {"name": "ribbon", "settings": None}
+
+
+def capture(path, shutter=None, awb=None):
+    """One photo from the chosen camera. With locked settings (from the exposure
+    trial in dual_capture.py) the shutter/awb arguments are ignored."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import dual_capture as dc
+
+    st = CAM["settings"]
+    if st:
+        if CAM["name"] == "usb":
+            dc.shoot_usb(path, st["usb_exposure"])
+        else:
+            dc.RIBBON_AWB = st.get("ribbon_awb", dc.RIBBON_AWB)
+            dc.shoot_ribbon(path, st["ribbon_shutter"])
+    else:
+        cmd = [
+            "rpicam-still", "-n", "-t", "1200", "--width", str(WIDTH), "--height", str(HEIGHT),
+            "--shutter", str(shutter), "--gain", "1", "--awbgains", awb or "1.5,1.5", "-o", str(path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.exit("Camera capture failed:\n" + res.stderr[-800:])
     return np.asarray(Image.open(path).convert("RGB"), dtype=np.float32)
 
 
@@ -121,39 +137,72 @@ def blobs(mask):
 
 
 def find_anchors(img):
-    """The four big dots, named by colour relative to the white dots.
+    """The four big round dots, named by tint-corrected colour.
 
-    The camera tints everything (white comes out cyan, red dim), so colours are
-    compared after dividing by the white dots' own colour.
+    Returns four (x, y) in ANCHOR_NAMES order; a dot the camera cannot see is None
+    (at most one). Colours are divided by the white dots' own colour first, since
+    the camera tints everything. Round, so frame glints (long bars) are ignored.
     """
     v = img.max(axis=2)
-    thr = max(35.0, float(np.percentile(v, 99.9)) * 0.25)
-    found = [b for b in blobs(v > thr) if b[0] >= 12]
+    thr = max(30.0, float(np.percentile(v, 99.9)) * 0.25)
+    found = [b for b in blobs(v > thr) if b[0] >= 10]
     if len(found) < 8:
         return None, "too few bright dots seen"
-    def saturation(b):
-        c = img[b[3]].mean(axis=0) + 5
-        return c.max() / c.min()
 
-    # Anchors are big and strongly coloured; frame glints are big but greyish,
-    # white dots are small. Everything else counts as a white dot.
+    def roundish(b):
+        ys, xs = b[3]
+        w, h = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+        return 0.55 <= b[0] / (w * h) <= 0.95 and 0.6 <= w / h <= 1.7
+
     typical = float(np.median([b[0] for b in found]))
-    cand = sorted((b for b in found if b[0] >= 1.8 * typical and saturation(b) > 4), key=lambda b: -b[0])
-    if len(cand) < 4:
-        return None, f"found {len(cand)} of the 4 big coloured dots"
-    big = cand[:4]
-    small = [b for b in found if b[0] < 1.8 * typical]
+    big = sorted((b for b in found if b[0] >= 1.8 * typical and roundish(b)), key=lambda b: -b[0])[:4]
+    small = [b for b in found if b[0] < 1.8 * typical and roundish(b)]
+    if len(big) < 3 or len(small) < 6:
+        return None, f"found {len(big)} big round dots and {len(small)} small ones"
     white = np.mean([img[b[3]].mean(axis=0) for b in small], axis=0) + 1
     cols = [img[b[3]].mean(axis=0) / white for b in big]
-    left = list(range(4))
+    left = list(range(len(big)))
     named = {}
-    for name, score in (("red", lambda c: c[0] / (c[1] + c[2])), ("green", lambda c: c[1] / (c[0] + c[2]))):
+    for name, score in (("red", lambda c: c[0] / (c[1] + c[2] + 0.05)), ("green", lambda c: c[1] / (c[0] + c[2] + 0.05))):
         i = max(left, key=lambda j: score(cols[j]))
         named[name] = i
         left.remove(i)
-    i, j = left
-    named["magenta"], named["blue"] = (i, j) if cols[i][0] / cols[i][2] > cols[j][0] / cols[j][2] else (j, i)
-    return [(big[named[n]][1], big[named[n]][2]) for n in ANCHOR_NAMES], ""
+    if len(left) == 2:
+        i, j = left
+        named["magenta"], named["blue"] = (i, j) if cols[i][0] / cols[i][2] > cols[j][0] / cols[j][2] else (j, i)
+    else:
+        i = left[0]
+        named["magenta" if cols[i][0] / cols[i][2] > 0.3 else "blue"] = i
+    return [(big[named[n]][1], big[named[n]][2]) if n in named else None for n in ANCHOR_NAMES], ""
+
+
+def find_anchors_by_position(img):
+    """For a camera that sees the board the same way up as the board itself (the
+    USB camera). The four anchors are the most strongly tinted round dots, and are
+    named by where they sit: top=red, right=green, bottom=blue, left=magenta."""
+    v = img.max(axis=2)
+    thr = max(30.0, float(np.percentile(v, 99.9)) * 0.25)
+    found = [b for b in blobs(v > thr) if b[0] >= 20]
+
+    def roundish(b):
+        ys, xs = b[3]
+        w, h = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+        return 0.55 <= b[0] / (w * h) <= 0.95 and 0.6 <= w / h <= 1.7
+
+    found = [b for b in found if roundish(b)]
+    if len(found) < 12:
+        return None, "too few round dots seen"
+    chroma = [img[b[3]].mean(axis=0) / (img[b[3]].mean(axis=0).sum() + 1e-6) for b in found]
+    white = np.median(chroma, axis=0)
+    far = np.array([np.linalg.norm(c - white) for c in chroma])
+    cand = [found[i] for i in np.argsort(-far)[:10]]
+    top = min(cand, key=lambda b: b[2])
+    right = max(cand, key=lambda b: b[1])
+    bottom = max(cand, key=lambda b: b[2])
+    left = min(cand, key=lambda b: b[1])
+    if len({id(top), id(right), id(bottom), id(left)}) < 4:
+        return None, "could not tell the four edge anchors apart"
+    return [(top[1], top[2]), (right[1], right[2]), (bottom[1], bottom[2]), (left[1], left[2])], ""
 
 
 def spacing(h, p):
@@ -172,12 +221,26 @@ def disc(shape, cx, cy, r):
 # --- Steps ------------------------------------------------------------------------
 def cmd_calibrate(args, data):
     verts = board_vertices(args.size)
+    full = CAM["settings"]
+    if full:
+        CAM["settings"] = dict(full, ribbon_shutter=max(2000, full["ribbon_shutter"] // 5),
+                               usb_exposure=max(5, full["usb_exposure"] // 5))
     img = capture(data / "calibrate.jpg", SHUTTER_CALIB)
+    CAM["settings"] = full
     akeys = anchors(verts)
-    found, why = find_anchors(img)
+    found, why = find_anchors_by_position(img) if CAM["name"] == "usb" else find_anchors(img)
     if found is None:
         sys.exit(f"Could not find the calibration dots ({why}). Is the pattern showing?")
-    h = homography([verts[k] for k in akeys], found)
+    if None in found:
+        # One anchor is outside the camera's view: fit a plain affine map to the other three.
+        pairs = [(verts[k], f) for k, f in zip(akeys, found) if f is not None]
+        A = np.array([[p[0], p[1], 1.0] for p, _ in pairs])
+        sol = np.linalg.solve(A, np.array([f for _, f in pairs]))
+        h = np.vstack([sol.T, [0.0, 0.0, 1.0]])
+        found = [f if f is not None else apply_h(h, verts[k]) for k, f in zip(akeys, found)]
+        print("  (one anchor not visible; fitted from the other three)")
+    else:
+        h = homography([verts[k] for k in akeys], found)
 
     # Snap each predicted corner to the white dot actually seen there.
     v = img.max(axis=2)
@@ -324,7 +387,7 @@ SHADES = [
     "#ffffff", "#18582e", "#9a4a2e", "#b3f2a0", "#d7aa37", "#92967c",
     "#cccfa7", "#174a73", "#ff0000", "#00ff00", "#0000ff", "#808080",
 ]
-SHUTTER_LEARN = 10000
+SHUTTER_LEARN = 28000  # us; long enough for clear photos, short enough not to wash out
 SHADE_PORT = 8765
 
 
@@ -383,13 +446,15 @@ def cmd_learn(args, data):
     if not pieces:
         sys.exit("Give pieces as --piece colour=corner, e.g. --piece red=260,50")
 
+    run_dir = data / ("learn-" + time.strftime("%Y%m%d-%H%M%S"))  # every photo is kept
+    run_dir.mkdir(parents=True, exist_ok=True)
     server = ShadeServer()
     pairs = {n: [] for n in pieces}
     try:
         for i, shade in enumerate(SHADES):
             server.color = shade
             time.sleep(1.5)
-            img = capture(data / f"shade-{i:02d}.jpg", SHUTTER_LEARN)
+            img = capture(run_dir / f"shade-{i:02d}.jpg", SHUTTER_LEARN)
             for n, k in pieces.items():
                 x, y = cal["corners"][k]
                 piece, surf = piece_and_surface(img, x, y, cal["patch_radius"])
@@ -418,7 +483,7 @@ def cmd_learn(args, data):
                               "contrast": round(contrast, 1), "samples": rows}
         print(f"  {n:7}: fit error {err:5.1f}, differs from bare board by {contrast:5.1f} on average")
     (data / "colours.json").write_text(json.dumps(model, indent=1))
-    print(f"Saved {data / 'colours.json'}")
+    print(f"Saved {data / 'colours.json'}; photos in {run_dir}")
 
 
 def load_model(data):
@@ -429,9 +494,70 @@ def load_model(data):
     return {n: np.array(v["matrix"]) for n, v in m["pieces"].items()}
 
 
+# --- Flicker scan ------------------------------------------------------------------
+# Flash black, white, red, green and blue over the whole board and photograph each.
+# Subtracting the black frame leaves only the projector's light, and the plain
+# shades cancel the board image, so the surface is flat and a piece shows as a
+# deviation from the surface around it. No empty-board reference is needed.
+FLICKER = [("black", "#000000"), ("white", "#ffffff"), ("red", "#ff0000"),
+           ("green", "#00ff00"), ("blue", "#0000ff")]
+
+
+def cmd_scan(args, data):
+    import time
+
+    cal = load_calibration(data)
+    server = ShadeServer()
+    frames = {}
+    try:
+        for name, col in FLICKER:
+            server.color = col
+            time.sleep(1.2)
+            shots = [capture(data / f"flicker-{name}.jpg", args.shutter, args.awb) for _ in range(args.avg)]
+            frames[name] = np.mean(shots, axis=0)  # averaging cuts noise
+    finally:
+        server.color = None
+        time.sleep(0.8)
+        server.close()
+
+    dark = frames["black"]
+    lit = {n: np.clip(frames[n] - dark, 0, None) for n in ("white", "red", "green", "blue")}
+    r = cal["patch_radius"]
+    results = {}
+    for k, (x, y) in cal["corners"].items():
+        devs, ratios = [], {}
+        for n, a in lit.items():
+            inner, ring = piece_and_surface(a, x, y, r)
+            rel = np.abs(inner - ring) / (ring + 8.0)
+            devs.append(float(rel.max()))
+            ratios[n] = (inner / (ring + 8.0)).round(2).tolist()
+        results[k] = {"score": round(max(devs), 2), "occupied": bool(max(devs) >= args.threshold),
+                      "ratio_inner_to_surface": ratios}
+    found = {k: e for k, e in results.items() if e["occupied"]}
+    (data / "scan.json").write_text(json.dumps({"threshold": args.threshold, "corners": results}, indent=1))
+
+    vis = Image.fromarray(np.clip(lit["white"] * 1.0, 0, 255).astype("uint8")).convert("RGB")
+    d = ImageDraw.Draw(vis)
+    for k, (x, y) in cal["corners"].items():
+        e = results[k]
+        col = (255, 60, 60) if e["occupied"] else (90, 90, 90)
+        d.ellipse([x - r, y - r, x + r, y + r], outline=col, width=3 if e["occupied"] else 1)
+        if e["occupied"]:
+            d.text((x + r + 2, y - 6), f"{e['score']:.2f}", fill=(255, 255, 0))
+    vis.save(data / "scan-check.jpg")
+    scores = sorted((e["score"] for e in results.values()), reverse=True)
+    print(f"{len(found)} corner(s) with a piece (threshold {args.threshold}).")
+    for k, e in sorted(found.items(), key=lambda kv: -kv[1]["score"]):
+        print(f"  {k:>10}  score {e['score']:.2f}")
+    print("Highest scores:", ", ".join(f"{v:.2f}" for v in scores[:10]))
+    print(f"Check {data / 'scan-check.jpg'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", type=Path, default=Path.home() / "catan-vision")
+    ap.add_argument("--data", type=Path, default=None)
+    ap.add_argument("--camera", choices=["ribbon", "usb"], default="ribbon")
+    ap.add_argument("--locked", action="store_true", help="use the locked settings from dual_capture.py trial")
     sub = ap.add_subparsers(dest="step", required=True)
     c = sub.add_parser("calibrate")
     c.add_argument("--size", choices=sorted(ROWS), default="standard")
@@ -441,11 +567,24 @@ def main():
     d.add_argument("--no-model", action="store_true", help="ignore learned colours")
     d.add_argument("--min-change", type=float, default=6.0)
     d.add_argument("--ratio", type=float, default=0.6, help="piece must match this much better than empty")
+    sc = sub.add_parser("scan")
+    sc.add_argument("--threshold", type=float, default=0.35)
+    sc.add_argument("--shutter", type=int, default=24000)
+    sc.add_argument("--awb", default="2.4,1.0", help="red,blue gains; balances the cyan tint")
+    sc.add_argument("--avg", type=int, default=4, help="photos averaged per shade")
     l = sub.add_parser("learn")
     l.add_argument("--piece", action="append", default=[], help="colour=corner, e.g. red=260,50")
     args = ap.parse_args()
+    global WIDTH, HEIGHT
+    CAM["name"] = args.camera
+    if args.locked:
+        CAM["settings"] = json.loads((Path.home() / "catan-vision" / "dual" / "settings.json").read_text())
+        WIDTH, HEIGHT = (1920, 1080) if args.camera == "usb" else (2592, 1944)
+    if args.data is None:
+        args.data = Path.home() / "catan-vision" / (args.camera if args.locked else ".")
+    args.data = Path(args.data)
     args.data.mkdir(parents=True, exist_ok=True)
-    {"calibrate": cmd_calibrate, "reference": cmd_reference, "detect": cmd_detect, "learn": cmd_learn}[args.step](args, args.data)
+    {"calibrate": cmd_calibrate, "reference": cmd_reference, "detect": cmd_detect, "learn": cmd_learn, "scan": cmd_scan}[args.step](args, args.data)
 
 
 if __name__ == "__main__":
