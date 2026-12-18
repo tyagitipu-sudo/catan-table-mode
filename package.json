@@ -1,0 +1,20 @@
+{
+    "name": "catan-table-mode",
+    "private": true,
+    "description": "Projector board for in-person Catan-style games (3-6 players). Runs as one offline HTML file, e.g. on a Raspberry Pi.",
+    "scripts": {
+        "build": "node scripts/build.js",
+        "test": "node --test --experimental-strip-types src/*.test.ts",
+        "typecheck": "tsc --noEmit -p ."
+    },
+    "devDependencies": {
+        "@tailwindcss/forms": "^0.5.7",
+        "@types/react": "18.2.37",
+        "@types/react-dom": "^18.2.15",
+        "esbuild": "^0.28.2",
+        "react": "18.2.0",
+        "react-dom": "18.2.0",
+        "tailwindcss": "^3.3.5",
+        "typescript": "^5.2.2"
+    }
+}
