@@ -17,13 +17,13 @@ Use this to continue the work on this machine. Private game for friends, not a p
 - Raspberry Pi OS with desktop, Debian 13 (Trixie), 64-bit, booting from a USB SSD; labwc desktop. Reachable via Raspberry Pi Connect and SSH (key login from the dev PC).
 - `pi/install-kiosk.sh` is tested on this Pi and works. Chromium is not preinstalled on a fresh image: run `sudo apt install chromium` first.
   Board opens full screen at login; "Catan Table" desktop shortcut; Alt+F4 closes it; screen blanking is off.
-- The Pi has a read-only clone at `~/catan-table-mode` (HTTPS, no GitHub login) and never pushes.
+- The Pi has a clone at `~/catan-table-mode` with an SSH remote; its key (`~/.ssh/id_ed25519`) is on the owner's GitHub account, so it can push too.
   `~/catan-sync.sh` fetches `origin/main`, resets the clone to it and copies `dist/catan-table.html` to `~/catan-table/`. Press F5 on the board afterwards.
 - Never ask for or store the Pi password in chat; use SSH keys.
 
 ## Workflow
-- Edit, test and push only from the dev PC (Windows) clone. Rebuild and commit `dist/catan-table.html` with every change, then run `~/catan-sync.sh` on the Pi (over SSH).
-- Do not put a GitHub login or token on the Pi: it runs unattended all the time.
+- Main editing happens in the dev PC (Windows) clone. Rebuild and commit `dist/catan-table.html` with every change, then run `~/catan-sync.sh` on the Pi (over SSH).
+- `catan-sync.sh` hard-resets the Pi clone to `origin/main`: push anything made on the Pi before syncing, or it is lost.
 
 ## Ideas for later (not started)
 - Control the table board from a phone.
