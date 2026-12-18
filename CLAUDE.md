@@ -13,15 +13,17 @@ Use this to continue the work on this machine. Private game for friends, not a p
    - React + esbuild into one offline file `dist/catan-table.html`. `npm test`, `npm run typecheck`, `npm run build`. Logic in `src/model.ts`.
    - Keys: Space roll, number + Enter for a real roll, L log, F full screen, `[` `]` resize board.
 
-## Current step: install table mode on the Raspberry Pi 4 (8 GB)
-- Reachable via Raspberry Pi Connect; SSH is on.
-- On the Pi (terminal or Pi Connect remote shell):
-  ```
-  curl -fsSLO https://raw.githubusercontent.com/tyagitipu-sudo/catan-table-mode/main/pi/install-kiosk.sh && bash install-kiosk.sh
-  ```
-  Then reboot (or double-click "Catan Table" on the desktop). It opens full screen at every boot; Alt+F4 closes it.
-- Not yet tested on a real Pi. If it fails, read the output and fix `pi/install-kiosk.sh` in the repo.
+## Raspberry Pi 4 (8 GB): installed
+- Raspberry Pi OS with desktop, Debian 13 (Trixie), 64-bit, booting from a USB SSD; labwc desktop. Reachable via Raspberry Pi Connect and SSH (key login from the dev PC).
+- `pi/install-kiosk.sh` is tested on this Pi and works. Chromium is not preinstalled on a fresh image: run `sudo apt install chromium` first.
+  Board opens full screen at login; "Catan Table" desktop shortcut; Alt+F4 closes it; screen blanking is off.
+- The Pi has a read-only clone at `~/catan-table-mode` (HTTPS, no GitHub login) and never pushes.
+  `~/catan-sync.sh` fetches `origin/main`, resets the clone to it and copies `dist/catan-table.html` to `~/catan-table/`. Press F5 on the board afterwards.
 - Never ask for or store the Pi password in chat; use SSH keys.
+
+## Workflow
+- Edit, test and push only from the dev PC (Windows) clone. Rebuild and commit `dist/catan-table.html` with every change, then run `~/catan-sync.sh` on the Pi (over SSH).
+- Do not put a GitHub login or token on the Pi: it runs unattended all the time.
 
 ## Ideas for later (not started)
 - Control the table board from a phone.
