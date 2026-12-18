@@ -8,6 +8,8 @@ import tileWheat from "../assets/tiles/tile-wheat.png";
 import tileOre from "../assets/tiles/tile-ore.png";
 
 import {
+    ANCHOR_COLORS,
+    calibrationAnchors,
     HEX_SIZE,
     HEX_WIDTH,
     PIECE_COLORS,
@@ -178,11 +180,12 @@ interface BoardProps {
     dimOthers: boolean;
     mode: Mode;
     showCorners: boolean;
+    calibrate: boolean;
     onHex: (id: number) => void;
     onVertex: (key: string) => void;
 }
 
-const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mode, showCorners, onHex, onVertex }: BoardProps) {
+const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mode, showCorners, calibrate, onHex, onVertex }: BoardProps) {
     const { board } = state;
 
     const box = useMemo(() => {
@@ -342,6 +345,24 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                             onClick={() => onVertex(k)}
                         />
                     ))}
+
+                {calibrate && (
+                    <g pointerEvents="none">
+                        <rect x={-5000} y={-5000} width={10000} height={10000} fill="#000" />
+                        {Object.entries(board.vertices).map(([k, v]) => (
+                            <circle key={`c${k}`} cx={v.x} cy={v.y} r={12} fill="#fff" />
+                        ))}
+                        {calibrationAnchors(board.vertices).map((k, i) => (
+                            <circle
+                                key={`a${k}`}
+                                cx={board.vertices[k].x}
+                                cy={board.vertices[k].y}
+                                r={28}
+                                fill={ANCHOR_COLORS[i]}
+                            />
+                        ))}
+                    </g>
+                )}
             </g>
         </svg>
     );
@@ -566,6 +587,30 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [loaded, setLoaded] = useState(false);
     const [view, setViewRaw] = useState<ViewPrefs>(DEFAULT_VIEW);
     const [mode, setMode] = useState<Mode>("play");
+    // Camera calibration pattern (C): vertex dots on black, for vision/catan_vision.py.
+    // Also on at start with ?calibrate in the URL, for setups with no keyboard.
+    const [calibrate, setCalibrate] = useState(() => new URLSearchParams(window.location.search).has("calibrate"));
+    // Plain full-screen colour set by the camera script (vision/catan_vision.py),
+    // only when the board is opened with ?remote. Used to learn piece colours.
+    const [shade, setShade] = useState<string | null>(null);
+    useEffect(() => {
+        if (!new URLSearchParams(window.location.search).has("remote")) return;
+        let alive = true;
+        const tick = async () => {
+            try {
+                const r = await fetch("http://127.0.0.1:8765/shade", { cache: "no-store" });
+                const j = await r.json();
+                if (alive) setShade(typeof j.color === "string" ? j.color : null);
+            } catch {
+                if (alive) setShade(null);
+            }
+        };
+        const id = window.setInterval(tick, 300);
+        return () => {
+            alive = false;
+            window.clearInterval(id);
+        };
+    }, []);
     const [selPlayer, setSelPlayer] = useState(0);
     const [showLog, setShowLog] = useState(false);
     const [setup, setSetup] = useState(false);
@@ -734,6 +779,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (k === "]") return setView((v) => ({ ...v, zoom: Math.min(1.6, +(v.zoom + 0.05).toFixed(2)) }));
             if (k === "o" || k === "O") return setView((v) => ({ ...v, rotation: (v.rotation + 90) % 360 }));
             if (k === "h" || k === "H") return setView((v) => ({ ...v, hud: !v.hud }));
+            if (k === "c" || k === "C") return setCalibrate((x) => !x);
             if (projector) return;
             poke();
             if (k === " ") {
@@ -824,6 +870,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 .tm-pulse { animation: tmPulse 1.1s ease-in-out 6; will-change: opacity; }
             `}</style>
 
+            {shade && <div className="fixed inset-0" style={{ background: shade, zIndex: 1000 }} />}
+
             <div className="absolute inset-0">
                 <BoardSvg
                     state={state}
@@ -831,13 +879,14 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     highlight={shown}
                     dimOthers={dimOthers}
                     mode={mode}
-                    showCorners={!projector && mode === "pieces"}
+                    showCorners={!projector && mode === "pieces" && !calibrate}
+                    calibrate={calibrate}
                     onHex={onHex}
                     onVertex={onVertex}
                 />
             </div>
 
-            {view.hud && (
+            {view.hud && !calibrate && (
                 <>
                     {/* Dice and roller, top left */}
                     <div className="absolute top-4 left-4 flex items-center gap-3 pointer-events-none">

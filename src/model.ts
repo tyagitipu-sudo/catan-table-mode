@@ -181,6 +181,28 @@ function shuffle<T>(items: T[], rng: Rng): T[] {
     return out;
 }
 
+/**
+ * The four corners the camera calibration pattern marks in colour, so a camera
+ * can tell which way the board faces. Same rule as vision/catan_vision.py.
+ */
+export const ANCHOR_COLORS = ["#ff0000", "#00ff00", "#0040ff", "#ff00ff"] as const;
+
+export function calibrationAnchors(vertices: Record<string, Point>): string[] {
+    const keys = Object.keys(vertices);
+    const pick = (score: (p: Point) => [number, number]) =>
+        keys.reduce((best, k) => {
+            const a = score(vertices[k]);
+            const b = score(vertices[best]);
+            return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) ? k : best;
+        });
+    return [
+        pick((p) => [p.y, p.x]), // top, then leftmost
+        pick((p) => [-p.x, p.y]), // right, then topmost
+        pick((p) => [-p.y, -p.x]), // bottom, then rightmost
+        pick((p) => [p.x, -p.y]), // left, then bottommost
+    ];
+}
+
 export function pointKey(p: Point): string {
     return `${Math.round(p.x)},${Math.round(p.y)}`;
 }
