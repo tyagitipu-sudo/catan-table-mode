@@ -115,6 +115,11 @@ export interface TableState {
     /** True after a 7 until the robber is moved. */
     robberPending: boolean;
     nextId: number;
+    /**
+     * Fog of war: hexes still hidden, hex id -> the letter written on the fog.
+     * Absent means no fog; an empty object means everything has been revealed.
+     */
+    fog?: Record<number, string>;
 }
 
 export const COSTS: Record<SpendKind, Partial<Record<Resource, number>>> = {
@@ -592,10 +597,53 @@ export function generateBoard(input: BoardSize | MapDef, rng: Rng = Math.random)
     return { size: def.size, map: def.id, mapName: def.name, layout: def, hexes, sea, vertices, ports };
 }
 
+/** Letters written on the fog, in order; maps have well under 26 hexes hidden. */
+const FOG_LETTERS = "ABCDEFGHIJKLMNPQRSTUVWXYZ";
+
+/**
+ * Picks about a third of the hexes to hide, preferring the outer ring so the
+ * middle is open to start from. The desert (where the robber starts) stays visible.
+ */
+export function pickFog(board: Board, rng: Rng = Math.random): Record<number, string> {
+    const at = new Set(board.hexes.map((h) => pointKey(h)));
+    const isOuter = (h: Hex) => {
+        for (let k = 0; k < 6; k++) {
+            const a = (60 * k * Math.PI) / 180;
+            if (!at.has(pointKey({ x: h.x + HEX_WIDTH * Math.cos(a), y: h.y + HEX_WIDTH * Math.sin(a) }))) return true;
+        }
+        return false;
+    };
+    const eligible = board.hexes.filter((h) => h.terrain !== "desert");
+    const outer = shuffle(eligible.filter(isOuter), rng);
+    const inner = shuffle(eligible.filter((h) => !isOuter(h)), rng);
+    const count = Math.min(FOG_LETTERS.length, Math.round(board.hexes.length / 3));
+    const chosen = [...outer, ...inner].slice(0, count).map((h) => h.id).sort((a, b) => a - b);
+    const fog: Record<number, string> = {};
+    chosen.forEach((id, i) => (fog[id] = FOG_LETTERS[i]));
+    return fog;
+}
+
+/** Reveals the hex with this fog letter. Returns the state unchanged if there is none. */
+export function revealHex(state: TableState, letter: string): { state: TableState; hex: number | null } {
+    const want = letter.toUpperCase();
+    const id = Object.keys(state.fog ?? {})
+        .map(Number)
+        .find((i) => state.fog![i] === want);
+    if (id === undefined) return { state, hex: null };
+    const fog = { ...state.fog };
+    delete fog[id];
+    return { state: { ...state, fog }, hex: id };
+}
+
+export function revealAll(state: TableState): TableState {
+    return state.fog ? { ...state, fog: {} } : state;
+}
+
 export function newGame(
     players: TablePlayer[],
     size: BoardSize | MapDef = boardSizeForPlayers(players.length),
     rng: Rng = Math.random,
+    fog = false,
 ): TableState {
     const board = generateBoard(size, rng);
     const desert = board.hexes.find((h) => h.terrain === "desert");
@@ -609,6 +657,7 @@ export function newGame(
         nextRoller: 0,
         robberPending: false,
         nextId: 1,
+        ...(fog ? { fog: pickFog(board, rng) } : {}),
     };
 }
 
@@ -618,12 +667,14 @@ export function production(
     buildings: Record<string, Building>,
     robber: number,
     total: number,
+    fog: Record<number, string> = {},
 ): { gains: Gains; hexes: number[]; blocked: number | null } {
     const gains: Gains = {};
     const hexes: number[] = [];
     let blocked: number | null = null;
     for (const h of board.hexes) {
         if (h.number !== total) continue;
+        if (fog[h.id]) continue; // still in the fog: it neither lights up nor pays
         hexes.push(h.id);
         if (h.id === robber) {
             blocked = h.id;
@@ -655,7 +706,7 @@ export function applyRoll(
     const { gains, hexes, blocked } =
         total === 7
             ? { gains: {}, hexes: [], blocked: null }
-            : production(state.board, state.buildings, state.robber, total);
+            : production(state.board, state.buildings, state.robber, total, state.fog);
     const entry: RollEntry = {
         kind: "roll",
         id: state.nextId,
@@ -707,7 +758,7 @@ export function gameStarted(state: TableState): boolean {
 }
 
 export function moveRobber(state: TableState, hexId: number): TableState {
-    if (!state.board.hexes[hexId]) return state;
+    if (!state.board.hexes[hexId] || state.fog?.[hexId]) return state;
     return { ...state, robber: hexId, robberPending: false };
 }
 
@@ -738,6 +789,12 @@ export function cycleBuilding(state: TableState, vertex: string, player: number)
         delete buildings[vertex];
     }
     let next: TableState = { ...state, buildings };
+    // Fog of war: a settlement lifts the fog from every hex it touches.
+    if (spent === "settlement" && state.fog) {
+        const fog = { ...state.fog };
+        for (const h of state.board.hexes) if (h.vertices.includes(vertex)) delete fog[h.id];
+        next = { ...next, fog };
+    }
     if (spent && gameStarted(state)) {
         next = logSpend(next, player, spent);
     }
@@ -803,7 +860,7 @@ export function withPlayerCount(state: TableState, count: number, rng: Rng = Mat
     const auto = state.board.map === "standard" || state.board.map === "large";
     const size = boardSizeForPlayers(count);
     if (auto && size !== state.board.size) {
-        return { ...newGame(players, size, rng), nextRoller: 0 };
+        return { ...newGame(players, size, rng, !!state.fog), nextRoller: 0 };
     }
     return { ...state, players, nextRoller: state.nextRoller % count };
 }
@@ -846,14 +903,19 @@ export type RobberCodeResult =
  * now is left out, since the robber has to move. Numbers 10-12 need both
  * digits; "1" alone waits for the second.
  */
-export function matchRobberCode(board: Board, code: string, robber: number): RobberCodeResult {
+export function matchRobberCode(
+    board: Board,
+    code: string,
+    robber: number,
+    fog: Record<number, string> = {},
+): RobberCodeResult {
     const c = code.trim().toUpperCase();
     if (!c) return { status: "empty" };
     const terrain = terrainForKey(c[0]);
     if (!terrain) return { status: "none", terrain: null, number: null };
     const rest = c.slice(1);
     const pick = (fn: (h: Hex) => boolean) =>
-        board.hexes.filter((h) => h.terrain === terrain && h.id !== robber && fn(h)).map((h) => h.id);
+        board.hexes.filter((h) => h.terrain === terrain && h.id !== robber && !fog[h.id] && fn(h)).map((h) => h.id);
     if (terrain === "desert") {
         const hexes = pick(() => true);
         return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: null };

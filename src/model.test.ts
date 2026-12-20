@@ -14,6 +14,9 @@ import {
     moveRobber,
     neighbours,
     PREMADE_MAP_IDS,
+    pickFog,
+    revealAll,
+    revealHex,
     premadeMap,
     newGame,
     production,
@@ -336,4 +339,43 @@ test("islands of the island maps are separated by water", () => {
     assert.equal(comps("twin-islands"), 2);
     assert.equal(comps("four-islands"), 4);
     assert.equal(comps("archipelago"), 6);
+});
+
+test("fog of war hides about a third, never the desert, and hidden hexes do not produce", () => {
+    const g = newGame(players, "standard", seeded(7), true);
+    const ids = Object.keys(g.fog!).map(Number);
+    assert.equal(ids.length, 6);
+    assert.equal(new Set(Object.values(g.fog!)).size, 6);
+    for (const id of ids) assert.notEqual(g.board.hexes[id].terrain, "desert");
+    assert.equal(Object.keys(pickFog(g.board, seeded(3))).length, 6);
+    // Settle on a fogged hex's corner: rolling its number pays nothing until it is revealed.
+    const h = g.board.hexes[ids[0]];
+    const placed = { ...g, buildings: { [h.vertices[0]]: { owner: 0, city: false } } };
+    const hidden = applyRoll(placed, h.number!, null).log.at(-1)!;
+    assert.ok(hidden.kind === "roll" && !hidden.hexes.includes(h.id));
+    const { state: shown, hex } = revealHex(placed, g.fog![h.id]);
+    assert.equal(hex, h.id);
+    const paid = applyRoll(shown, h.number!, null).log.at(-1)!;
+    assert.ok(paid.kind === "roll" && paid.hexes.includes(h.id));
+    assert.equal(revealHex(placed, "Z").hex, null);
+    assert.deepEqual(revealAll(placed).fog, {});
+});
+
+test("the robber cannot be moved onto a hex in the fog, and a fog-less game has none", () => {
+    const g = newGame(players, "standard", seeded(7), true);
+    const id = Number(Object.keys(g.fog!)[0]);
+    assert.equal(moveRobber(g, id), g);
+    assert.equal(matchRobberCode(g.board, "W6", g.robber, g.fog).status === "match"
+        ? (matchRobberCode(g.board, "W6", g.robber, g.fog) as { hexes: number[] }).hexes.includes(id) : false, false);
+    assert.equal(newGame(players, "standard", seeded(7)).fog, undefined);
+});
+
+test("placing a settlement lifts the fog from the hexes around that corner", () => {
+    const g = newGame(players, "standard", seeded(7), true);
+    const id = Number(Object.keys(g.fog!)[0]);
+    const v = g.board.hexes[id].vertices[0];
+    const touching = g.board.hexes.filter((h) => h.vertices.includes(v)).map((h) => h.id);
+    const after = cycleBuilding(g, v, 0);
+    for (const h of touching) assert.equal(after.fog![h], undefined);
+    assert.ok(Object.keys(after.fog!).length < Object.keys(g.fog!).length);
 });

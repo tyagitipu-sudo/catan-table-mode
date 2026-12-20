@@ -101,3 +101,7 @@ To play your own layout, press **C** and pick a map file (or use "Load map fileâ
 - `terrain` (optional): how many of each terrain to shuffle into the cells that don't set their own. Set `"terrain"` on a cell to fix it.
 - `numbers` (optional): number tokens 2-12 to shuffle onto the land. Set `"number"` on a cell to fix it, or `null` for the desert.
 - `ports` (optional): harbors, from `any`, `wood`, `brick`, `wool`, `wheat`, `ore`.
+
+## Fog of war
+
+Tick **Fog of war** on the New game screen. About a third of the hexes start hidden as dark fog, each with a letter, and the desert stays visible. Hidden hexes do not light up, pay out, or take the robber. Placing a settlement or city in piece tracking (T) lifts the fog from the hexes around that corner; otherwise press **V** then the letter on the hex. **Shift+V** twice reveals the whole board.

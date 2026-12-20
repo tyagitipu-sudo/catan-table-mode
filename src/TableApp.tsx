@@ -21,9 +21,12 @@ import {
     defaultPlayers,
     gameStarted,
     generateBoard,
+    revealAll,
+    revealHex,
     hexCorners,
     hexLabel,
     matchRobberCode,
+    pickFog,
     TERRAIN_KEY,
     terrainForKey,
     withPlayerCount,
@@ -293,6 +296,21 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                 ))}
 
                 {board.hexes.map((h) => {
+                    const fogLetter = state.fog?.[h.id];
+                    if (fogLetter) {
+                        // Still hidden: dark fog with the letter used to reveal it.
+                        return (
+                            <g key={h.id} pointerEvents="none">
+                                <polygon points={polyPoints(hexCorners(h))} fill="#1c2a38" stroke="#0b1118" strokeWidth="3" />
+                                <polygon points={polyPoints(hexCorners(h, HEX_SIZE * 0.8))} fill="#26394b" opacity="0.7" />
+                                <circle cx={h.x - 30} cy={h.y - 22} r="26" fill="#32485d" opacity="0.5" />
+                                <circle cx={h.x + 28} cy={h.y + 26} r="34" fill="#32485d" opacity="0.45" />
+                                <text x={h.x} y={h.y + 20} textAnchor="middle" fontSize="64" fontWeight="800" fill="#8fa6bb" opacity="0.85">
+                                    {fogLetter}
+                                </text>
+                            </g>
+                        );
+                    }
                     const isLit = lit.has(h.id);
                     return (
                         <g
@@ -544,7 +562,7 @@ function SetupScreen({
     customMap,
     onLoadMap,
 }: {
-    onStart: (p: TablePlayer[], map: MapDef) => void;
+    onStart: (p: TablePlayer[], map: MapDef, fog: boolean) => void;
     onCancel?: () => void;
     onMenu: () => void;
     customMap: MapDef | null;
@@ -554,6 +572,7 @@ function SetupScreen({
     const [names, setNames] = useState<string[]>(PIECE_COLORS.map((c) => c.name));
     const [colors, setColors] = useState<number[]>([0, 1, 2, 3, 4, 5]);
     const [choice, setChoice] = useState<string>("auto");
+    const [fog, setFog] = useState(false);
 
     const autoMap = premadeMap(boardSizeForPlayers(count))!;
     const chosenMap = (): MapDef => {
@@ -569,6 +588,8 @@ function SetupScreen({
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [choice, autoMap.id, customMap, reshuffle],
     );
+    // With fog of war ticked, the sample shows which hexes would start hidden.
+    const previewFog = useMemo(() => (fog ? pickFog(preview) : {}), [fog, preview]);
     const previewBox = useMemo(() => {
         let r = 0;
         for (const p of [...preview.hexes, ...preview.sea]) r = Math.max(r, Math.abs(p.x) + HEX_WIDTH / 2, Math.abs(p.y) + HEX_SIZE);
@@ -580,7 +601,7 @@ function SetupScreen({
             name: names[i].trim() || PIECE_COLORS[colors[i]].name,
             color: PIECE_COLORS[colors[i]].hex,
         }));
-        onStart(players, chosenMap());
+        onStart(players, chosenMap(), fog);
     };
 
     return (
@@ -669,6 +690,17 @@ function SetupScreen({
                     </select>
                 </div>
 
+                <label className="flex items-start gap-3 mb-6 cursor-pointer">
+                    <input type="checkbox" checked={fog} onChange={(e) => setFog(e.target.checked)} className="mt-1 w-5 h-5" />
+                    <span>
+                        <span className="font-semibold">Fog of war</span>
+                        <span className="block text-sm opacity-70">
+                            About a third of the hexes start hidden. Press V and a letter to reveal one when someone
+                            builds next to it. Hidden hexes do not produce.
+                        </span>
+                    </span>
+                </label>
+
                 <div className="flex gap-3">
                     <button onClick={start} className="px-5 py-3 rounded-xl bg-yellow-400 text-black font-bold">
                         Start
@@ -693,7 +725,16 @@ function SetupScreen({
                     {preview.sea.map((p, i) => (
                         <polygon key={`s${i}`} points={polyPoints(hexCorners(p, HEX_SIZE * 1.01))} fill="#174a73" />
                     ))}
-                    {preview.hexes.map((h) => (
+                    {preview.hexes.map((h) =>
+                        previewFog[h.id] ? (
+                            <g key={h.id}>
+                                <polygon points={polyPoints(hexCorners(h))} fill="#1c2a38" stroke="#0b1118" strokeWidth="3" />
+                                <polygon points={polyPoints(hexCorners(h, HEX_SIZE * 0.8))} fill="#26394b" opacity="0.7" />
+                                <text x={h.x} y={h.y + 20} textAnchor="middle" fontSize="64" fontWeight="800" fill="#8fa6bb" opacity="0.85">
+                                    {previewFog[h.id]}
+                                </text>
+                            </g>
+                        ) : (
                         <g key={h.id}>
                             <image href={TILE_IMG[h.terrain]} x={h.x - HEX_WIDTH / 2} y={h.y - HEX_SIZE} width={HEX_WIDTH} height={HEX_SIZE * 2} preserveAspectRatio="none" />
                             <polygon points={polyPoints(hexCorners(h))} fill="none" stroke="#2b2216" strokeWidth="3" />
@@ -706,7 +747,8 @@ function SetupScreen({
                                 </g>
                             )}
                         </g>
-                    ))}
+                        ),
+                    )}
                 </svg>
                 <div className="flex items-center gap-3 mt-2 text-sm opacity-70">
                     <span>Sample deal: the real board is dealt on Start.</span>
@@ -816,7 +858,7 @@ const KEY_HELP: [string, string][] = [
     ["T", "Track pieces with a mouse (optional)"],
     ["L", "Game log"],
     ["F", "Full screen"],
-    ["[  ]", "Board smaller / bigger"],
+    ["V then a letter", "Fog of war: reveal the hidden hex with that letter (Shift+V twice reveals all)"],
     ["O", "Rotate the board"],
     ["H", "Hide dice and messages"],
     ["?", "Show or hide this help"],
@@ -935,6 +977,9 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [mapping, setMapping] = useState(false);
     // The main menu is the first thing the table window shows.
     const [menu, setMenu] = useState(true);
+    // Fog of war: V waits for the letter shown on a hidden hex.
+    const [revealing, setRevealing] = useState(false);
+    const revealAllAt = useRef(0);
     const [mapSel, setMapSel] = useState(0);
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
     const dragPin = useRef<number | null>(null);
@@ -984,7 +1029,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         setCustomMap(map);
                         const s = stateRef.current;
                         if (s && !setup) {
-                            setState(newGame(s.players, map));
+                            setState(newGame(s.players, map, Math.random, !!s.fog));
                             setMode("play");
                             setShownRollId(null);
                         }
@@ -1210,7 +1255,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const placeRobber = useCallback(
         (id: number) => {
             const s = stateRef.current;
-            if (!s) return;
+            if (!s || s.fog?.[id]) return; // hexes in the fog cannot take the robber
             setState(moveRobber(s, id));
             setMode("play");
             setCode("");
@@ -1233,9 +1278,14 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         (key: string) => {
             const s = stateRef.current;
             if (!s) return;
-            setState(cycleBuilding(s, key, selPlayer));
+            const next = cycleBuilding(s, key, selPlayer);
+            setState(next);
+            if (s.fog && next.fog) {
+                const lifted = Object.keys(s.fog).length - Object.keys(next.fog).length;
+                if (lifted > 0) say(`Fog lifted: ${lifted} hex${lifted === 1 ? "" : "es"} revealed.`);
+            }
         },
-        [selPlayer, setState],
+        [selPlayer, setState, say],
     );
 
     /** Reads the robber code typed so far and acts on it. */
@@ -1243,7 +1293,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         (next: string) => {
             const s = stateRef.current;
             if (!s) return;
-            const r = matchRobberCode(s.board, next, s.robber);
+            const r = matchRobberCode(s.board, next, s.robber, s.fog);
             if (r.status === "empty" || r.status === "partial") {
                 setCode(next);
                 setCandidates([]);
@@ -1296,6 +1346,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         [setState, say],
     );
 
+    // Leave the "reveal which hex?" prompt if the fog goes away or another screen opens.
+    useEffect(() => {
+        if (!state?.fog || menu || setup || mapping) setRevealing(false);
+    }, [state?.fog, menu, setup, mapping]);
+
     // Keyboard shortcuts.
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
@@ -1337,6 +1392,36 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (showHelp && !projector) {
                 setShowHelp(false);
                 return;
+            }
+
+            // Fog of war: V then the letter on a hidden hex reveals it; Shift+V (twice) reveals everything.
+            if (k.toLowerCase() !== "v" && k !== "Shift") revealAllAt.current = 0;
+            if (!projector && s.fog && !mapping && !e.ctrlKey && !e.metaKey) {
+                if (revealing) {
+                    if (k === "Escape") return setRevealing(false);
+                    if (/^[a-zA-Z]$/.test(k)) {
+                        const r = revealHex(s, k);
+                        setRevealing(false);
+                        if (r.hex === null) return say(`No hidden hex "${k.toUpperCase()}". Press V to try again.`);
+                        setState(r.state);
+                        return say(`Revealed ${hexLabel(s.board.hexes[r.hex])}.`);
+                    }
+                    return;
+                }
+                if (k.toLowerCase() === "v") {
+                    if (Object.keys(s.fog).length === 0) return say("Nothing left in the fog.");
+                    if (e.shiftKey) {
+                        const now = Date.now();
+                        if (now - revealAllAt.current < 4000) {
+                            revealAllAt.current = 0;
+                            setState(revealAll(s));
+                            return say("The whole board is revealed.");
+                        }
+                        revealAllAt.current = now;
+                        return say("Press Shift+V again to reveal the whole board.");
+                    }
+                    return setRevealing(true);
+                }
             }
 
             // Robber mode first: letters are resource codes there (O is ore, L lumber...).
@@ -1425,7 +1510,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             }
             if (K === "N") {
                 if (confirmed("N", "deal a new board")) {
-                    freshBoard(newGame(s.players, s.board.layout), `New board dealt: ${s.board.mapName}.`);
+                    freshBoard(newGame(s.players, s.board.layout, Math.random, !!s.fog), `New board dealt: ${s.board.mapName}.`);
                 }
                 return;
             }
@@ -1436,7 +1521,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 const nextId = ids[(at + 1) % ids.length];
                 const next = nextId === "custom" ? customMap : premadeMap(nextId);
                 if (next && confirmed("M", `switch to ${next.name}`)) {
-                    freshBoard(newGame(s.players, next), `Map: ${next.name}.`);
+                    freshBoard(newGame(s.players, next, Math.random, !!s.fog), `Map: ${next.name}.`);
                 }
                 return;
             }
@@ -1472,6 +1557,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         menu,
         projector,
         mapping,
+        revealing,
         previewOnly,
         mapSel,
         mode,
@@ -1549,8 +1635,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     }}
                     customMap={customMap}
                     onLoadMap={openMapFile}
-                    onStart={(players, map) => {
-                        setState(newGame(players, map));
+                    onStart={(players, map, fog) => {
+                        setState(newGame(players, map, Math.random, fog));
                         setSetup(false);
                         setMode("play");
                         setSelPlayer(0);
@@ -1833,6 +1919,13 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             {hint && !projector && !notice && !robberActive && (
                 <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-black/70 px-5 py-2 text-xl text-center whitespace-nowrap pointer-events-none">
                     {state.players.length} players · {state.board.mapName} · Space rolls · ? shows all keys
+                    {state.fog && Object.keys(state.fog).length > 0 && ` · Fog: ${Object.keys(state.fog).length} hidden, V reveals`}
+                </div>
+            )}
+
+            {revealing && (
+                <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-[#32485d]/95 px-6 py-3 text-2xl text-center pointer-events-none z-30">
+                    Reveal which hex? Press the letter on it · Esc cancels
                 </div>
             )}
 
@@ -1942,7 +2035,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     </button>
                     {!started && (
                         <button
-                            onClick={() => setState({ ...newGame(state.players, state.board.layout), nextRoller: state.nextRoller })}
+                            onClick={() => setState({ ...newGame(state.players, state.board.layout, Math.random, !!state.fog), nextRoller: state.nextRoller })}
                             className="px-3 py-2 rounded-lg bg-white/10"
                             title="Deal a new random board (N)"
                         >
