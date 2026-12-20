@@ -93,7 +93,7 @@ Layout:
 
 ## Maps
 
-Press **M** to cycle the premade maps: standard (19 hexes), 5-6 player (30 hexes), a small 3-4 player island (7 hexes) and a ring of islands around a lake (12 hexes). The setup screen (G) has the same choice.
+Press **M** to cycle the premade maps: standard (19 hexes), 5-6 player (30), small island (7), ring of islands around a lake (12), snowflake (19, six arms), crater lake (18 round a lake), hourglass (21), twin islands (20, split by a one-hex channel), four islands (28) and archipelago (six 3-hex islets). They are our own layouts in the spirit of the Seafarers and fan-made Catan maps; terrain and numbers are dealt at random each time. The setup screen (G) has the same choice.
 
 To play your own layout, press **C** and pick a map file (or use "Load map file…" on the setup screen). The map is kept in the browser, so it's still in the M cycle after a reboot. `pi/maps/example-custom-map.json` shows the format:
 

@@ -440,6 +440,7 @@ function MainMenu({
     onContinue,
     onNew,
     onFit,
+    onEnd,
     onKeys,
     onFullscreen,
 }: {
@@ -447,13 +448,25 @@ function MainMenu({
     onContinue: () => void;
     onNew: () => void;
     onFit: () => void;
+    onEnd: () => void;
     onKeys: () => void;
     onFullscreen: () => void;
 }) {
+    // Ending a game asks twice: the first press arms it, the second ends it.
+    const [ending, setEnding] = useState(false);
     const items: { label: string; hint: string; run: () => void; primary?: boolean }[] = [
         ...(summary ? [{ label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
         { label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
         ...(summary ? [{ label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit }] : []),
+        ...(summary
+            ? [
+                  {
+                      label: ending ? "Really end the game?" : "End game",
+                      hint: ending ? "Press again to clear this game: rolls, log and board" : "Finish and clear the current game",
+                      run: () => (ending ? onEnd() : setEnding(true)),
+                  },
+              ]
+            : []),
         { label: "Keys", hint: "Every keyboard shortcut", run: onKeys },
         { label: "Full screen", hint: "Toggle with F any time", run: onFullscreen },
     ];
@@ -461,8 +474,13 @@ function MainMenu({
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if (e.altKey) return;
-            if (e.key === "ArrowDown") setSel((i) => (i + 1) % items.length);
-            else if (e.key === "ArrowUp") setSel((i) => (i + items.length - 1) % items.length);
+            if (e.key === "ArrowDown") {
+                setEnding(false);
+                setSel((i) => (i + 1) % items.length);
+            } else if (e.key === "ArrowUp") {
+                setEnding(false);
+                setSel((i) => (i + items.length - 1) % items.length);
+            }
             else if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 items[sel]?.run();
@@ -499,7 +517,10 @@ function MainMenu({
                             <button
                                 key={it.label}
                                 onClick={it.run}
-                                onMouseEnter={() => setSel(i)}
+                                onMouseEnter={() => {
+                                    if (i !== sel) setEnding(false);
+                                    setSel(i);
+                                }}
                                 className={`text-left rounded-xl px-5 py-3 transition ${
                                     sel === i ? "bg-[#ffe14d] text-black scale-[1.02]" : it.primary ? "bg-white/15" : "bg-white/5"
                                 }`}
@@ -1480,6 +1501,15 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     onFit={() => {
                         setMenu(false);
                         setMapping(true);
+                    }}
+                    onEnd={() => {
+                        setState(null);
+                        setMode("play");
+                        setSelPlayer(0);
+                        setShownRollId(null);
+                        setShowLog(false);
+                        setCode("");
+                        setCandidates([]);
                     }}
                     onKeys={() => {
                         setMenu(false);

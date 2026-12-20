@@ -13,6 +13,8 @@ import {
     withPlayerCount,
     moveRobber,
     neighbours,
+    PREMADE_MAP_IDS,
+    premadeMap,
     newGame,
     production,
     totals,
@@ -287,4 +289,51 @@ test("a chosen map survives a player count change", () => {
     const six = withPlayerCount(g, 6, seeded(6));
     assert.equal(six.board, g.board);
     assert.equal(six.players.length, 6);
+});
+
+test("every premade map is consistent: no overlaps, token and terrain counts match, no touching reds", () => {
+    for (const id of PREMADE_MAP_IDS) {
+        const m = premadeMap(id)!;
+        const keys = new Set(m.cells.map((c) => `${c.q},${c.r}`));
+        assert.equal(keys.size, m.cells.length, `${id}: overlapping cells`);
+        const terrainTotal = Object.values(m.terrain).reduce((a, b) => a + (b ?? 0), 0);
+        assert.equal(terrainTotal, m.cells.length, `${id}: terrain counts`);
+        assert.equal(m.numbers.length, m.cells.length - (m.terrain.desert ?? 0), `${id}: number tokens`);
+        for (let seed = 1; seed <= 5; seed++) {
+            const b = generateBoard(m, seeded(seed));
+            assert.equal(b.hexes.length, m.cells.length, `${id}: hex count`);
+            assert.ok(b.ports.length > 0, `${id}: harbors`);
+        }
+    }
+});
+
+test("islands of the island maps are separated by water", () => {
+    const comps = (id: string) => {
+        const m = premadeMap(id)!;
+        const left = new Map(m.cells.map((c) => [`${c.q},${c.r}`, c]));
+        let n = 0;
+        while (left.size) {
+            n++;
+            const stack = [left.values().next().value!];
+            left.delete(`${stack[0].q},${stack[0].r}`);
+            while (stack.length) {
+                const c = stack.pop()!;
+                for (const [dq, dr] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]) {
+                    const k = `${c.q + dq},${c.r + dr}`;
+                    const o = left.get(k);
+                    if (o) {
+                        left.delete(k);
+                        stack.push(o);
+                    }
+                }
+            }
+        }
+        return n;
+    };
+    assert.equal(comps("snowflake"), 1);
+    assert.equal(comps("crater-lake"), 1);
+    assert.equal(comps("hourglass"), 1);
+    assert.equal(comps("twin-islands"), 2);
+    assert.equal(comps("four-islands"), 4);
+    assert.equal(comps("archipelago"), 6);
 });

@@ -189,6 +189,35 @@ function cellsFromRows(rows: number[]): MapCell[] {
     return cells;
 }
 
+/** A hexagonal patch of cells with the given radius around (cq, cr). */
+function hexDisc(cq: number, cr: number, radius: number, skipCentre = false): MapCell[] {
+    const cells: MapCell[] = [];
+    for (let q = -radius; q <= radius; q++) {
+        for (let r = -radius; r <= radius; r++) {
+            if (Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) > radius) continue;
+            if (skipCentre && q === 0 && r === 0) continue;
+            cells.push({ q: cq + q, r: cr + r });
+        }
+    }
+    return cells;
+}
+
+function shifted(cells: MapCell[], dq: number, dr: number): MapCell[] {
+    return cells.map((c) => ({ q: c.q + dq, r: c.r + dr }));
+}
+
+/** The 18 tokens of a standard board, then the common numbers again, for maps with more land. */
+function tokens(count: number): number[] {
+    const base = [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
+    const extra = [6, 8, 5, 9, 4, 10, 3, 11];
+    const out = base.slice(0, count);
+    for (let i = 0; out.length < count; i++) out.push(extra[i % extra.length]);
+    return out.sort((a, b) => a - b);
+}
+
+const SIX_WAYS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+const NINE_PORTS: (Resource | "any")[] = ["any", "any", "any", "any", "wood", "brick", "wool", "wheat", "ore"];
+
 const PREMADE: Record<string, MapDef> = {
     standard: {
         id: "standard",
@@ -244,10 +273,83 @@ const PREMADE: Record<string, MapDef> = {
         numbers: [2, 3, 4, 4, 5, 6, 8, 9, 10, 11, 12],
         ports: ["any", "any", "any", "wood", "brick", "wheat"],
     },
+    snowflake: {
+        id: "snowflake",
+        name: "Snowflake (19 hexes, six arms)",
+        size: "standard",
+        cells: [
+            ...hexDisc(0, 0, 1),
+            ...SIX_WAYS.map(([q, r]) => ({ q: q * 2, r: r * 2 })),
+            ...SIX_WAYS.map(([q, r]) => ({ q: q * 3, r: r * 3 })),
+        ],
+        terrain: { wood: 4, brick: 3, wool: 4, wheat: 4, ore: 3, desert: 1 },
+        numbers: tokens(18),
+        ports: NINE_PORTS,
+    },
+    "crater-lake": {
+        id: "crater-lake",
+        name: "Crater lake (18 hexes round a lake)",
+        size: "standard",
+        cells: hexDisc(0, 0, 2, true),
+        terrain: { wood: 4, brick: 3, wool: 4, wheat: 4, ore: 3 },
+        numbers: tokens(18),
+        ports: NINE_PORTS,
+    },
+    hourglass: {
+        id: "hourglass",
+        name: "Hourglass (21 hexes)",
+        size: "large",
+        cells: cellsFromRows([5, 4, 3, 4, 5]),
+        terrain: { wood: 5, brick: 4, wool: 4, wheat: 4, ore: 3, desert: 1 },
+        numbers: tokens(20),
+        ports: NINE_PORTS,
+    },
+    "twin-islands": {
+        id: "twin-islands",
+        name: "Twin islands (20 hexes, one-hex channel)",
+        size: "large",
+        cells: [...shifted(cellsFromRows([3, 4, 3]), -2, 0), ...shifted(cellsFromRows([3, 4, 3]), 2, 1)],
+        terrain: { wood: 4, brick: 4, wool: 4, wheat: 4, ore: 3, desert: 1 },
+        numbers: tokens(19),
+        ports: [...NINE_PORTS, "any", "wool"],
+    },
+    "four-islands": {
+        id: "four-islands",
+        name: "Four islands (28 hexes, 5-6 players)",
+        size: "large",
+        cells: [[-3, 0], [-1, 2], [1, -2], [3, 0]].flatMap(([q, r]) => hexDisc(q, r, 1)),
+        terrain: { wood: 6, brick: 5, wool: 6, wheat: 6, ore: 4, desert: 1 },
+        numbers: tokens(27),
+        ports: [...NINE_PORTS, "any", "wood", "wheat"],
+    },
+    archipelago: {
+        id: "archipelago",
+        name: "Archipelago (six islets of 3 hexes)",
+        size: "standard",
+        cells: [[0, 0], [-3, 0], [-3, 3], [0, -3], [0, 3], [3, -3]].flatMap(([q, r]) => [
+            { q, r },
+            { q: q + 1, r },
+            { q, r: r + 1 },
+        ]),
+        terrain: { wood: 4, brick: 3, wool: 4, wheat: 4, ore: 3 },
+        numbers: tokens(18),
+        ports: [...NINE_PORTS, "any", "any"],
+    },
 };
 
 /** Premade maps, in the order the M key cycles through them. */
-export const PREMADE_MAP_IDS = ["standard", "large", "small-island", "ring"];
+export const PREMADE_MAP_IDS = [
+    "standard",
+    "large",
+    "small-island",
+    "ring",
+    "snowflake",
+    "crater-lake",
+    "hourglass",
+    "twin-islands",
+    "four-islands",
+    "archipelago",
+];
 
 export function premadeMap(id: string): MapDef | undefined {
     return PREMADE[id];
