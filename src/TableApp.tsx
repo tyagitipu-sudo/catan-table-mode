@@ -56,8 +56,10 @@ const STATE_KEY = "catan-table.state.v1";
 const VIEW_KEY = "catan-table.view.v2";
 /** How long the producing hexes pulse and the rest stay dimmed after a roll. */
 const HIGHLIGHT_MS = 8000;
-/** Dice roll loudness: 1.5 = 50% louder than the original recording. */
-const DICE_GAIN = 1.5;
+/** Loudness of every sound effect: 0.5 = 50% quieter than the original recording. */
+const SFX_GAIN = 0.5;
+/** Extra loudness for the dice roll on top of SFX_GAIN (1 = no extra change). */
+const DICE_GAIN = 1;
 
 /** Dice tumble in the middle of the screen for this long... */
 const ROLL_ANIM_MS = 1100;
@@ -158,14 +160,16 @@ function loadView(key: string): ViewPrefs {
     }
 }
 
+/** Plays a sound effect; `gain` is relative to the shared SFX_GAIN. */
 function playSound(url: string, gain = 1) {
     try {
         const a = new Audio(url);
-        // Plain audio elements cap at full volume, so gains above 1 go through Web Audio.
-        if (gain !== 1 && typeof AudioContext !== "undefined") {
+        const finalGain = gain * SFX_GAIN;
+        // Volume is set through Web Audio whenever it differs from 1, so it applies to every sound.
+        if (finalGain !== 1 && typeof AudioContext !== "undefined") {
             const ctx = new AudioContext();
             const g = ctx.createGain();
-            g.gain.value = gain;
+            g.gain.value = finalGain;
             ctx.createMediaElementSource(a).connect(g).connect(ctx.destination);
             void ctx.resume();
         }
