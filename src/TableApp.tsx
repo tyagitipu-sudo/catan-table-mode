@@ -56,8 +56,8 @@ const STATE_KEY = "catan-table.state.v1";
 const VIEW_KEY = "catan-table.view.v2";
 /** How long the producing hexes pulse and the rest stay dimmed after a roll. */
 const HIGHLIGHT_MS = 8000;
-/** Loudness of every sound effect: 0.5 = 50% quieter than the original recording. */
-const SFX_GAIN = 0.5;
+/** Loudness of every sound effect: 0.35 = 30% lower than before (was 0.5). */
+const SFX_GAIN = 0.35;
 /** Extra loudness for the dice roll on top of SFX_GAIN (1 = no extra change). */
 const DICE_GAIN = 1;
 
