@@ -1380,8 +1380,6 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 return setMenu(true);
             }
             if (k === "f" || k === "F") return toggleFullscreen();
-            if (k === "[") return setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }));
-            if (k === "]") return setView((v) => ({ ...v, zoom: Math.min(1.6, +(v.zoom + 0.05).toFixed(2)) }));
             if (k === "o" || k === "O") return setView((v) => ({ ...v, rotation: (v.rotation + 90) % 360 }));
             if (k === "h" || k === "H") return setView((v) => ({ ...v, hud: !v.hud }));
             if (projector) return;
@@ -1933,12 +1931,6 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         Fit to table
                     </button>
                     <span className="w-full h-px bg-white/15 my-1" />
-                    <button onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }))} className="w-9 h-9 rounded-lg bg-white/10" title="Smaller ([)">
-                        −
-                    </button>
-                    <button onClick={() => setView((v) => ({ ...v, zoom: Math.min(1.6, +(v.zoom + 0.05).toFixed(2)) }))} className="w-9 h-9 rounded-lg bg-white/10" title="Bigger (])">
-                        +
-                    </button>
                     <button onClick={() => setView((v) => ({ ...v, rotation: (v.rotation + 90) % 360 }))} className="px-3 py-2 rounded-lg bg-white/10" title="O">
                         Rotate
                     </button>

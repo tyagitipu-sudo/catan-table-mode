@@ -31,7 +31,7 @@ just open `catan-table.html` in Chrome or Edge.
 | P | Players: 3 → 4 → 5 → 6 (5-6 players switches to the big board) |
 | L | Game log |
 | F | Full screen |
-| `[` `]` | Board smaller / bigger |
+| `J` | Fit to table: corner pins and tile scale (`+` `-`) |
 | O | Rotate the board |
 | H | Hide the dice and messages |
 | ? | Show all keys on screen |
