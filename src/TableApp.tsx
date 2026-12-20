@@ -1,5 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { DIE_SIDE, DiceSim, pxPerUnit, type DiePose } from "./diceSim";
+import { DieCube } from "./DieCube";
+
 import tileDesert from "../assets/tiles/tile-desert.png";
 import tileWood from "../assets/tiles/tile-wood.png";
 import tileBrick from "../assets/tiles/tile-brick.png";
@@ -61,150 +64,47 @@ const SFX_GAIN = 0.35;
 /** Extra loudness for the dice roll on top of SFX_GAIN (1 = no extra change). */
 const DICE_GAIN = 1;
 
-/** The dice roll across the map for this long (start in the middle, random waypoints, spinning)... */
-const ROLL_ANIM_MS = 2600;
-/** ...then show the result there for this long before moving to the corner. */
+/** The dice are a physics sim (src/diceSim.ts), played back frame by frame in one rAF loop. Times in ms: */
+/** After both dice come to rest, they slide from where they landed to the middle settle spots in this long (ease-out),
+ *  growing from corner size to ROLL_ZOOM times corner size on the way. */
+const ROLL_TWEEN_MS = 600;
+/** ...then they sit there this long, showing the result. */
 const ROLL_SETTLE_MS = 1300;
-/** ...then fly back to the top-left corner for this long (the corner shows the dice again after this). */
+/** ...then shrink back into the top-left corner in this long (scale and move; the corner shows the dice again after this). */
 const ROLL_RETURN_MS = 700;
-/** One die's whole flight (roll + settle + return), counted from that die's own start. */
-const ROLL_TOTAL_MS = ROLL_ANIM_MS + ROLL_SETTLE_MS + ROLL_RETURN_MS;
-/** The second die starts this many ms after the first (random in this range), so the two never move as one. */
-const ROLL_OFFSET_MIN_MS = 80;
-const ROLL_OFFSET_MAX_MS = 150;
-/** Each waypoint: the die stops, bounces a little, then moves on. This is the length of that bounce. */
-const ROLL_BOUNCE_MS = 140;
-/** When settled, the two dice sit this many px left and right of the middle. (The total is not on the dice: see the side panel.) */
-const ROLL_SETTLE_GAP_PX = 80;
+/** A die in the corner (the static last-roll display) is this many px square. */
+const CORNER_DIE_PX = 84;
+/** Gap between the two corner dice (matches the gap-3 flex gap in the corner display). */
+const CORNER_GAP_PX = 12;
+/** The settled dice are shown this many times the corner size, in the middle of the screen. */
+const ROLL_ZOOM = 2;
+/** When settled, the two dice sit this many px left and right of the middle (centres); sized so the enlarged dice do not overlap. */
+const ROLL_SETTLE_GAP_PX = (ROLL_ZOOM * CORNER_DIE_PX) / 2 + 12;
 /** The robber figure slides from one hex's number token to the next in this long. */
 const ROBBER_SLIDE_MS = 600;
+/** Placeholder for the roll's first frame (replaced before anything is drawn). */
+const MID_PLACE = { x: 0, y: 0, deg: 0, s: 1 };
 
-/** A spot on screen: vw/vh offset from the middle of the screen, plus a px offset (for the side-by-side settle). */
-type Pt = { vw: number; vh: number; px: number };
-
-/** One die's own flight: its own waypoints, bounces, spin and start delay. */
-type DieRoll = {
-    /** Keyframes name for this die's flight (unique per die). */
-    key: string;
-    /** Keyframes name for this die's spin (unique per die). */
-    spinKey: string;
-    /** Ms after the roll starts before this die starts to move. */
-    delayMs: number;
-    /** Waypoints this die passes through while rolling. */
-    waypoints: Pt[];
-    /** Small bounce offset at each waypoint (same length as waypoints). */
-    bounces: Pt[];
-    /** Total spin in degrees: whole turns, so the die ends facing the same way and the spin never snaps. */
-    spinDeg: number;
-    /** Where this die rests while showing the result. */
-    settle: Pt;
-    /** Left edge (px) of the corner spot this die flies back to. */
-    cornerPx: number;
-};
-
-/** One software roll on screen: its faces, whether they have settled, and each die's own flight. */
-type BigDice = {
-    faces: [number, number];
-    settled: boolean;
-    /** Unique id for this roll (a new roll starts new animations). */
-    key: string;
-    dice: [DieRoll, DieRoll];
-    /** The later start delay of the two dice (ms). */
-    lateMs: number;
-};
-
-const MID: Pt = { vw: 0, vh: 0, px: 0 };
-const EASE_IO = "ease-in-out";
-const EASE_OUT = "ease-out";
-
-function randBetween(a: number, b: number): number {
-    return a + Math.random() * (b - a);
-}
-function randPt(maxVw: number, maxVh: number): Pt {
-    return { vw: randBetween(-maxVw, maxVw), vh: randBetween(-maxVh, maxVh), px: 0 };
-}
-function lerpPt(a: Pt, b: Pt, t: number): Pt {
-    return { vw: a.vw + (b.vw - a.vw) * t, vh: a.vh + (b.vh - a.vh) * t, px: a.px + (b.px - a.px) * t };
-}
-function addPt(a: Pt, b: Pt): Pt {
-    return { vw: a.vw + b.vw, vh: a.vh + b.vh, px: a.px + b.px };
-}
-/** A transform that puts an element's centre at the point (the element itself is centred on its anchor). */
-function centredAt(p: Pt): string {
-    return `translate(calc(-50% + ${p.vw.toFixed(2)}vw + ${p.px.toFixed(1)}px), calc(-50% + ${p.vh.toFixed(2)}vh))`;
-}
-
-/** Random flight for one die: its own 3 or 4 waypoints, bounces, spin and settle side. */
-function newDieRoll(id: string, side: 0 | 1, delayMs: number): DieRoll {
-    const n = 3 + Math.floor(Math.random() * 2);
-    const waypoints = Array.from({ length: n }, () => randPt(34, 26));
-    const bounces = Array.from({ length: n }, () => randPt(1.2, 1));
-    const turns = 2 + Math.floor(Math.random() * 2);
-    const spinDeg = (Math.random() < 0.5 ? 1 : -1) * turns * 360;
-    return {
-        key: `${id}d${side}`,
-        spinKey: `${id}s${side}`,
-        delayMs,
-        waypoints,
-        bounces,
-        spinDeg,
-        settle: { vw: 0, vh: 0, px: side === 0 ? -ROLL_SETTLE_GAP_PX : ROLL_SETTLE_GAP_PX },
-        cornerPx: side === 0 ? 16 : 92,
-    };
-}
-
-/** New roll: two independent dice, the second one starting 80-150 ms after the first. */
-function newRoll(): Pick<BigDice, "key" | "dice" | "lateMs"> {
-    const key = "tmRoll" + Math.random().toString(36).slice(2, 9);
-    const lateMs = Math.round(randBetween(ROLL_OFFSET_MIN_MS, ROLL_OFFSET_MAX_MS));
-    return { key, dice: [newDieRoll(key, 0, 0), newDieRoll(key, 1, lateMs)], lateMs };
-}
-
-/**
- * Keyframes for one die's flight (transform only). Each leg goes most of the way fast, then the last part
- * eases out so the die slows into the waypoint; at each waypoint it gives a small bounce.
- * Timeline: middle -> waypoints -> settle spot (held), then the top-left corner (returned).
- */
-function dieKeyframes(d: DieRoll): string {
-    const stops: { t: number; p: Pt; ease: string }[] = [{ t: 0, p: MID, ease: EASE_IO }];
-    let curT = 0;
-    let curP = MID;
-    const legTo = (target: Pt, arriveT: number) => {
-        // 55% of the time covers 60% of the distance; the rest eases out into the target.
-        stops.push({ t: curT + (arriveT - curT) * 0.55, p: lerpPt(curP, target, 0.6), ease: EASE_OUT });
-        stops.push({ t: arriveT, p: target, ease: EASE_IO });
-    };
-    d.waypoints.forEach((w, i) => {
-        const arriveT = ((i + 1) * ROLL_ANIM_MS) / (d.waypoints.length + 1);
-        legTo(w, arriveT);
-        stops.push({ t: arriveT + ROLL_BOUNCE_MS / 2, p: addPt(w, d.bounces[i]), ease: EASE_IO });
-        curT = arriveT + ROLL_BOUNCE_MS;
-        stops.push({ t: curT, p: w, ease: EASE_IO });
-        curP = w;
-    });
-    legTo(d.settle, ROLL_ANIM_MS);
-    stops.push({ t: ROLL_ANIM_MS + ROLL_SETTLE_MS, p: d.settle, ease: EASE_IO });
-    const body = stops
-        .map((s) => `${((s.t / ROLL_TOTAL_MS) * 100).toFixed(3)}% { transform: ${centredAt(s.p)}; animation-timing-function: ${s.ease}; }`)
-        .join("\n        ");
-    return `@keyframes ${d.key} {
-        ${body}
-        100% { transform: translate(calc(${d.cornerPx}px - 50vw), calc(16px - 50vh)); }
-    }
-    @keyframes ${d.spinKey} { from { transform: rotate(0deg) } to { transform: rotate(${d.spinDeg.toFixed(1)}deg) } }`;
-}
-
-/**
- * Keyframes for one roll: just the two dice. The total is not part of the flight; it sits in the fixed side
- * panel once the dice settle (see sideTotal in the component).
- */
-function rollKeyframes(d: BigDice): string {
-    return d.dice.map(dieKeyframes).join("\n");
-}
 const SEVEN_BANNER_MS = 5000;
 const NOTICE_MS = 3500;
 const CONFIRM_MS = 4000;
 const IDLE_HIDE_MS = 3000;
+
+/** One software roll on screen: the decided faces, whether the dice have come to rest, and the die size in px. */
+type BigDice = {
+    /** Unique id for this roll (a new roll starts a new set of dice). */
+    key: string;
+    faces: [number, number];
+    settled: boolean;
+    sidePx: number;
+};
+
+function easeOutCubic(t: number): number {
+    return 1 - Math.pow(1 - t, 3);
+}
+function easeInOutCubic(t: number): number {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 
 const TILE_IMG: Record<Terrain, string> = {
     desert: tileDesert,
@@ -330,7 +230,7 @@ const polyPoints = (pts: Point[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
 /* Small pieces                                                        */
 /* ------------------------------------------------------------------ */
 
-function DieFace({ value, size = 84 }: { value: number; size?: number }) {
+function DieFace({ value, size = CORNER_DIE_PX }: { value: number; size?: number }) {
     const spots: Record<number, [number, number][]> = {
         1: [[2, 2]],
         2: [[1, 1], [3, 3]],
@@ -965,7 +865,11 @@ function SetupScreen({
                     <select
                         className={`rounded-lg bg-white/10 border-0 text-white ${hi("map")}`}
                         value={choice}
-                        onChange={(e) => setChoice(e.target.value)}
+                        tabIndex={-1}
+                        onChange={(e) => {
+                            setChoice(e.target.value);
+                            e.target.blur(); // so Space does not reopen the list during play
+                        }}
                     >
                         <option value="auto" className="text-black">Automatic ({autoMap.name})</option>
                         {PREMADE_MAP_IDS.filter((id) => id !== "standard" && id !== "large").map((id) => (
@@ -1341,8 +1245,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [confirmNew, setConfirmNew] = useState(false);
     const [typed, setTyped] = useState("");
     const [active, setActive] = useState(true);
-    // Big rolling dice: they travel across the map, settle in the middle, then fly to the corner.
-    // `path` is the random waypoints (vw/vh from the middle) and `anim` the CSS keyframes name for this roll.
+    // Big rolling dice: a physics roll across the map, settle in the middle, then fly to the corner.
+    // Set on the start of a roll (faces decided), settled when the dice rest, cleared at the end.
     const [bigDice, setBigDice] = useState<BigDice | null>(null);
     // The total of the roll that has settled, shown in a fixed side panel (it does not travel with the dice).
     // Set when the dice settle (or at once for typed-in rolls), cleared when the next roll starts.
@@ -1429,8 +1333,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     }, [hint]);
 
     // Dice animation + highlight whenever a new roll shows up (here or from the other window).
-    // The result is already decided and saved; this is only the show.
+    // The result is already decided and saved; this is only the show. The dice are a physics sim (src/diceSim.ts)
+    // played back in one rAF loop that writes each die's CSS transform directly (no React state per frame).
     const latest = state ? lastRoll(state) : null;
+    const dieEls = useRef<(HTMLDivElement | null)[]>([null, null]);
     useEffect(() => {
         if (!loaded) return;
         if (!latest) {
@@ -1456,27 +1362,114 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             reveal();
             return;
         }
-        let frame = 0;
         setSideTotal(null); // the next roll starts: the previous total leaves the side panel
-        const roll = newRoll();
-        setBigDice({ faces: [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)], settled: false, ...roll });
-        const spin = window.setInterval(() => {
-            frame++;
-            setBigDice((d) => (d ? { ...d, faces: [1 + ((frame * 7 + 2) % 6), 1 + ((frame * 5 + 3) % 6)] } : d));
-        }, 85);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const unit = pxPerUnit(vw, vh); // screen px per physics unit: the board's visible square
+        const sidePx = Math.round(DIE_SIDE * unit);
+        const sim = new DiceSim();
+        setBigDice({ key: "tmRoll" + Math.random().toString(36).slice(2, 9), faces: final, settled: false, sidePx });
         playSound(sounds.dice, DICE_GAIN);
-        // Both dice have landed once the later one (roll.lateMs after the first) reaches its settle spot.
-        const timers = [
-            window.setTimeout(() => {
-                window.clearInterval(spin);
-                setBigDice((d) => (d ? { ...d, faces: final, settled: true } : d));
+
+        // A place: centre in px from the middle of the screen, rotation in degrees, and scale (1 = the physics size, sidePx).
+        type Place = { x: number; y: number; deg: number; s: number };
+        // Settle spots (enlarged, in the middle) and corner spots (the static corner display), as px from the middle.
+        const settleAt = (i: number, deg: number): Place => ({
+            x: i === 0 ? -ROLL_SETTLE_GAP_PX : ROLL_SETTLE_GAP_PX,
+            y: 0,
+            deg: Math.round(deg / 90) * 90, // come to rest square on
+            s: (ROLL_ZOOM * CORNER_DIE_PX) / sidePx,
+        });
+        const cornerAt = (i: number): Place => {
+            const left = 16 + i * (CORNER_DIE_PX + CORNER_GAP_PX); // the corner display: left-4, then gap-3
+            return {
+                x: left + CORNER_DIE_PX / 2 - vw / 2,
+                y: 16 + CORNER_DIE_PX / 2 - vh / 2,
+                deg: 0,
+                s: CORNER_DIE_PX / sidePx,
+            };
+        };
+        const place = (i: number, p: Place) => {
+            const el = dieEls.current[i];
+            if (el)
+                el.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) rotate(${p.deg.toFixed(1)}deg) scale(${p.s.toFixed(4)})`;
+        };
+        const simPlace = (i: 0 | 1): Place => {
+            const p: DiePose = sim.pose(i);
+            return { x: p.x * unit, y: p.y * unit, deg: (p.angle * 180) / Math.PI, s: 1 };
+        };
+        const lerpPlace = (a: Place, b: Place, t: number): Place => ({
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+            deg: a.deg + (b.deg - a.deg) * t,
+            s: a.s + (b.s - a.s) * t,
+        });
+
+        // fly (physics) -> tween (ease-out to the middle, growing to ROLL_ZOOM x corner size) -> hold -> return
+        // (scale and move back into the top-left corner) -> done.
+        let phase: "fly" | "tween" | "hold" | "return" = "fly";
+        let phaseStart = 0;
+        let from: [Place, Place] = [MID_PLACE, MID_PLACE];
+        let last = 0;
+        let raf = 0;
+        const tick = (now: number): boolean => {
+            const dt = last ? (now - last) / 1000 : 0;
+            last = now;
+            if (phase === "fly") {
+                sim.advance(dt);
+                if (!sim.isFinished()) {
+                    place(0, simPlace(0));
+                    place(1, simPlace(1));
+                    return true;
+                }
+                // Both dice have come to rest (or the max flight time ran out): show the decided faces.
+                from = [simPlace(0), simPlace(1)];
+                phase = "tween";
+                phaseStart = now;
+                setBigDice((d) => (d ? { ...d, settled: true } : d));
                 reveal();
-            }, ROLL_ANIM_MS + roll.lateMs),
-            window.setTimeout(() => setBigDice(null), ROLL_TOTAL_MS + roll.lateMs),
-        ];
+            }
+            const elapsed = now - phaseStart;
+            if (phase === "tween") {
+                const t = Math.min(1, elapsed / ROLL_TWEEN_MS);
+                const e = easeOutCubic(t);
+                for (const i of [0, 1] as const) place(i, lerpPlace(from[i], settleAt(i, from[i].deg), e));
+                if (t >= 1) {
+                    phase = "hold";
+                    phaseStart = now;
+                    from = [settleAt(0, from[0].deg), settleAt(1, from[1].deg)];
+                }
+                return true;
+            }
+            if (phase === "hold") {
+                place(0, from[0]);
+                place(1, from[1]);
+                if (elapsed >= ROLL_SETTLE_MS) {
+                    phase = "return";
+                    phaseStart = now;
+                }
+                return true;
+            }
+            // return: fly back to the top-left corner, then the corner panel shows the dice again.
+            const t = Math.min(1, (now - phaseStart) / ROLL_RETURN_MS);
+            const e = easeInOutCubic(t);
+            for (const i of [0, 1] as const) place(i, lerpPlace(from[i], cornerAt(i), e));
+            if (t >= 1) {
+                setBigDice(null);
+                return false;
+            }
+            return true;
+        };
+        let cancelled = false;
+        const loop = (now: number) => {
+            raf = 0;
+            if (cancelled) return;
+            if (tick(now)) raf = requestAnimationFrame(loop);
+        };
+        raf = requestAnimationFrame(loop);
         return () => {
-            window.clearInterval(spin);
-            timers.forEach((t) => window.clearTimeout(t));
+            cancelled = true;
+            if (raf) cancelAnimationFrame(raf);
         };
     }, [latest?.id, loaded]);
 
@@ -1665,10 +1658,21 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     // Keyboard shortcuts.
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
             const s = stateRef.current;
             if (!s || setup || menu) return;
             const k = e.key;
+            // Space only rolls. If a native control has focus (a select, or a button left focused by a mouse click or Tab),
+            // Space would open or press that control instead, so take focus away first and let the roll run.
+            let spaceUnfocused = false;
+            if (k === " " || k === "Spacebar") {
+                const focused = document.activeElement;
+                if (focused instanceof HTMLSelectElement || focused instanceof HTMLButtonElement || focused instanceof HTMLInputElement) {
+                    e.preventDefault();
+                    focused.blur();
+                    spaceUnfocused = true;
+                }
+            }
+            if (!spaceUnfocused && (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) return;
             if (e.altKey) return; // leave Alt+F4 and friends to the system
             if (k === "j" || k === "J") {
                 setMapping((on) => !on);
@@ -1999,8 +2003,6 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 .tm-pulse { animation: tmPulse 0.9s ease-in-out infinite; will-change: opacity; }
                 @keyframes tmFlash { 0%,100% { opacity: 1 } 50% { opacity: .2 } }
                 .tm-flash { animation: tmFlash 0.6s ease-in-out infinite; will-change: opacity; }
-                /* Each die has its own flight and spin (transform only, no filters): see rollKeyframes. */
-                ${bigDice ? rollKeyframes(bigDice) : ""}
                 @keyframes tmSeven { 0%,100% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.95) } 50% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.15) } }
                 .tm-seven { animation: tmSeven 0.7s ease-in-out infinite; }
             `}</style>
@@ -2193,33 +2195,28 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </>
             )}
 
-            {/* Rolling dice: each die travels its own path across the map, settles side by side in the middle, then both
-                fly back to the top-left corner. H hides them. The total is not on the dice (see the side panel below). */}
+            {/* Rolling dice: two physics dice (src/diceSim.ts) tumble across the map as bare faces (no box), settle
+                side by side in the middle at ROLL_ZOOM x corner size, then shrink back into the top-left corner. The
+                rAF loop sets each die's transform (translate, rotate, scale); H hides them.
+                The total is not on the dice (see the side panel below). */}
             {bigDice && view.hud && (
                 <div key={bigDice.key} className="contents">
-                    {bigDice.dice.map((die, i) => (
+                    {([0, 1] as const).map((i) => (
                         <div
-                            key={die.key}
+                            key={i}
+                            ref={(el) => {
+                                dieEls.current[i] = el;
+                            }}
                             className="absolute left-1/2 top-1/2 pointer-events-none z-30"
                             style={{
-                                animation: `${die.key} ${ROLL_TOTAL_MS}ms linear ${die.delayMs}ms both`,
+                                width: bigDice.sidePx,
+                                height: bigDice.sidePx,
+                                marginLeft: -bigDice.sidePx / 2,
+                                marginTop: -bigDice.sidePx / 2,
                                 willChange: "transform",
                             }}
                         >
-                            <div className="rounded-xl bg-black/55 p-2">
-                                <div
-                                    style={
-                                        bigDice.settled
-                                            ? undefined
-                                            : {
-                                                  animation: `${die.spinKey} ${ROLL_ANIM_MS}ms ${EASE_OUT} ${die.delayMs}ms both`,
-                                                  willChange: "transform",
-                                              }
-                                    }
-                                >
-                                    <DieFace value={bigDice.faces[i]} size={52} />
-                                </div>
-                            </div>
+                            <DieCube value={bigDice.faces[i]} settled={bigDice.settled} size={bigDice.sidePx} />
                         </div>
                     ))}
                 </div>
