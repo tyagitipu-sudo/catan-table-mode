@@ -5,19 +5,23 @@ A projector board for in-person games with real cards and pieces around a table,
 ## Use it
 
 - **Any computer:** open `dist/catan-table.html` in Chrome, Edge or Chromium (double-click it, or download it from GitHub).
-- **Raspberry Pi (no PC):** see [Raspberry Pi](#raspberry-pi) below.
+- **Raspberry Pi with a wireless keyboard:** copy the [`keyboard-table/`](keyboard-table/) folder to the Pi and run `bash install.sh` in it. That folder's README lists every key and the robber codes.
+- **Raspberry Pi, installed from the internet:** see [Raspberry Pi](#raspberry-pi) below.
+
+Everything works from a keyboard alone; a mouse is optional. There is no camera or piece recognition.
 
 ## How a game works
 
-- **Setup:** 3-6 players in turn order, each with a physical piece colour (red, blue, white, orange, green, brown). 3-4 players get the standard board (19 hexes, 9 harbors); 5-6 players get the 5-6 player board (30 hexes, 2 deserts, 28 number tokens, 11 harbors). The size can be overridden.
-- **Board:** terrain and number tokens are shuffled and re-dealt until no 6 and 8 are adjacent. Harbors are spaced evenly around the coast with shuffled types. "Reshuffle board" deals a new board until the first roll. The robber starts on a desert.
-- **Rolls:** Space rolls two dice on screen. For real dice, type the total and press Enter, or use the 2-12 buttons. Each roll is credited to the next player in turn order; arrow keys move that pointer. Ctrl+Z undoes the last roll.
-- **Highlight:** hexes with the rolled number glow; the rest dim for 12 seconds. A hex under the robber shows BLOCKED and produces nothing.
-- **7:** nothing is produced; the screen reminds players that anyone with more than 7 cards discards half, and the next hex click moves the robber. Robber mode (R) moves it at any time.
-- **Pieces (optional, P):** click a corner to place the selected player's settlement, again for a city, again to remove. Keys 1-6 pick the player. With pieces tracked, each roll lists what every player receives (1 per settlement, 2 per city).
+- **Setup:** with no saved game the board starts straight away with 4 players (Red, Blue, White, Orange). P cycles 3 → 4 → 5 → 6 players, M switches between the standard and the 5-6 player board, N deals a new shuffled board (all three ask for a second press once a game has started). G opens a setup screen for names and colours (needs a mouse). Players are 3-6 in turn order, each with a physical piece colour (red, blue, white, orange, green, brown). 3-4 players get the standard board (19 hexes, 9 harbors); 5-6 players get the 5-6 player board (30 hexes, 2 deserts, 28 number tokens, 11 harbors). The size can be overridden.
+- **Board:** terrain and number tokens are shuffled and re-dealt until no 6 and 8 are adjacent. Harbors are spaced evenly around the coast with shuffled types. N deals a new board. The robber starts on a desert.
+- **Rolls:** Space (or Enter) rolls. The result is decided the moment the key is pressed; two big dice then tumble in the middle of the screen with a rolling sound, show the total, and move to the corner. For real dice, type the total and press Enter, or use the 2-12 buttons. Each roll is credited to the next player in turn order; arrow keys move that pointer. U or Ctrl+Z undoes the last roll.
+- **Highlight:** hexes with the rolled number pulse and the rest dim for 8 seconds; the producing hexes stay outlined until the next roll. The hex under the robber never lights up and produces nothing; the screen says "Robber blocks ..." when its number comes up.
+- **7:** nothing is produced. A red warning says anyone with more than 7 cards discards half, the screen edge flashes red, and the board goes straight into robber mode. Move the robber on the table, then type its new hex as resource letter + number: W grain (wheat), L lumber, B brick, S wool (sheep), O ore, then the number, e.g. `W6` or `O10`; `D` is the desert. G and T also work for grain and lumber. If two hexes of that resource share the number, both flash with a 1 and a 2: press one. The robber's own hex is never offered. Rolling is blocked until the robber is placed (U undoes the 7). R starts robber mode without a 7, for Knight cards; Esc cancels it. Clicking a hex also works with a mouse.
+- **Robber marker:** a red ring and robber figure on a shaded hex, until it moves.
+- **Pieces (optional, T, needs a mouse):** click a corner to place the selected player's settlement, again for a city, again to remove. Keys 1-6 pick the player. With pieces tracked, each roll lists what every player receives (1 per settlement, 2 per city).
 - **Log (L):** every roll and what it produced, plus per-player totals received and spent. Settlements and cities placed after the first roll count as spending; roads and development cards are logged with buttons in the log. Placements before the first roll are the free starting setup.
-- **Display:** the controls hide after 3 seconds without mouse movement, so the projector shows only the map. "Projector window" opens a map-only mirror (`?view=projector`) for a second screen on the same computer and browser. `[` and `]` resize the board, O rotates it 90 degrees, H hides the dice and roll overlays, F toggles full screen. View settings are saved per window.
-- **Saved game:** the game is kept in the browser's storage for that file, so closing the window or rebooting resumes it. "New game" starts over.
+- **Display:** the controls hide after 3 seconds without mouse movement, so the projector shows only the map. "Projector window" opens a map-only mirror (`?view=projector`) for a second screen on the same computer and browser. `[` and `]` resize the board, O rotates it 90 degrees, H hides the dice and roll overlays, F toggles full screen, `?` shows every key. Keys never bring up the mouse toolbar. View settings are saved per window.
+- **Saved game:** the game is kept in the browser's storage for that file, so closing the window or rebooting resumes it. N, M or P deal a fresh board; "New game" (G) opens the setup screen.
 
 ### Not enforced (players handle it at the table)
 
@@ -67,10 +71,10 @@ The board is plain SVG with no blur filters, the highlight pulse stops after a f
 npm install
 npm test            # rules tests (board generation, production, log)
 npm run typecheck
-npm run build       # writes dist/catan-table.html
+npm run build       # writes dist/catan-table.html and keyboard-table/catan-table.html
 ```
 
-Commit `dist/catan-table.html` after changes: the Pi installer downloads it from `main`.
+Commit `dist/catan-table.html` and `keyboard-table/` after changes: the Pi installer downloads it from `main`.
 
 Layout:
 
@@ -80,6 +84,7 @@ Layout:
 - `scripts/build.js`: bundles with esbuild and inlines React, images, sounds and a Tailwind build into one HTML file.
 - `assets/`: tile images and the dice and robber sounds.
 - `pi/install-kiosk.sh`: Raspberry Pi installer.
+- `keyboard-table/`: ready-to-copy folder for a Pi: the built board, `install.sh`, a copy of the installer and a key guide. `npm run build` refreshes it.
 
 ## Credits
 
