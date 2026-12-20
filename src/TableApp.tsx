@@ -31,10 +31,13 @@ import {
     logSpend,
     moveRobber,
     newGame,
+    premadeMap,
+    PREMADE_MAP_IDS,
     rollDice,
+    validateMap,
+    type MapDef,
     totals,
     undoLastRoll,
-    type BoardSize,
     type Gains,
     type Point,
     type Resource,
@@ -388,20 +391,35 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
 /* Setup                                                               */
 /* ------------------------------------------------------------------ */
 
-function SetupScreen({ onStart, onCancel }: { onStart: (p: TablePlayer[], size: BoardSize) => void; onCancel?: () => void }) {
+function SetupScreen({
+    onStart,
+    onCancel,
+    customMap,
+    onLoadMap,
+}: {
+    onStart: (p: TablePlayer[], map: MapDef) => void;
+    onCancel?: () => void;
+    customMap: MapDef | null;
+    onLoadMap: () => void;
+}) {
     const [count, setCount] = useState(4);
     const [names, setNames] = useState<string[]>(PIECE_COLORS.map((c) => c.name));
     const [colors, setColors] = useState<number[]>([0, 1, 2, 3, 4, 5]);
-    const [size, setSize] = useState<BoardSize | "auto">("auto");
+    const [choice, setChoice] = useState<string>("auto");
 
-    const effectiveSize = size === "auto" ? boardSizeForPlayers(count) : size;
+    const autoMap = premadeMap(boardSizeForPlayers(count))!;
+    const chosenMap = (): MapDef => {
+        if (choice === "auto") return autoMap;
+        if (choice === "custom" && customMap) return customMap;
+        return premadeMap(choice) ?? autoMap;
+    };
 
     const start = () => {
         const players = Array.from({ length: count }).map((_, i) => ({
             name: names[i].trim() || PIECE_COLORS[colors[i]].name,
             color: PIECE_COLORS[colors[i]].hex,
         }));
-        onStart(players, effectiveSize);
+        onStart(players, chosenMap());
     };
 
     return (
@@ -472,18 +490,25 @@ function SetupScreen({ onStart, onCancel }: { onStart: (p: TablePlayer[], size: 
                 </div>
                 <p className="text-sm opacity-70 mb-4">List players in turn order, starting with whoever rolls first.</p>
 
-                <label className="block font-semibold mb-1">Board</label>
-                <select
-                    className="rounded-lg bg-white/10 border-0 text-white mb-6"
-                    value={size}
-                    onChange={(e) => setSize(e.target.value as BoardSize | "auto")}
-                >
-                    <option value="auto" className="text-black">
-                        Automatic ({boardSizeForPlayers(count) === "large" ? "5-6 player board" : "standard board"})
-                    </option>
-                    <option value="standard" className="text-black">Standard board (19 hexes)</option>
-                    <option value="large" className="text-black">5-6 player board (30 hexes)</option>
-                </select>
+                <label className="block font-semibold mb-1">Map</label>
+                <div className="flex gap-3 items-center mb-6">
+                    <select
+                        className="rounded-lg bg-white/10 border-0 text-white"
+                        value={choice}
+                        onChange={(e) => setChoice(e.target.value)}
+                    >
+                        <option value="auto" className="text-black">Automatic ({autoMap.name})</option>
+                        {PREMADE_MAP_IDS.filter((id) => id !== "standard" && id !== "large").map((id) => (
+                            <option key={id} value={id} className="text-black">{premadeMap(id)?.name}</option>
+                        ))}
+                        {customMap && (
+                            <option value="custom" className="text-black">Custom: {customMap.name}</option>
+                        )}
+                    </select>
+                    <button onClick={onLoadMap} className="px-3 py-2 rounded-lg bg-white/10 text-sm">
+                        Load map file…
+                    </button>
+                </div>
 
                 <div className="flex gap-3">
                     <button onClick={start} className="px-5 py-3 rounded-xl bg-yellow-400 text-black font-bold">
@@ -593,7 +618,8 @@ const KEY_HELP: [string, string][] = [
     ["← →", "Change whose roll is next"],
     ["R", "Move the robber (Knight card); a 7 does this on its own"],
     ["N", "Shuffle: deal a new board"],
-    ["M", "Change map: standard (19 hexes) or 5-6 player (30 hexes)"],
+    ["M", "Change map: cycles the premade maps, then your custom map"],
+    ["C", "Load a custom map file (JSON); it is played straight away"],
     ["P", "Players: 3 → 4 → 5 → 6 (5-6 switches to the big board)"],
     ["G", "Game setup: player names and colours (needs a mouse)"],
     ["T", "Track pieces with a mouse (optional)"],
@@ -693,10 +719,19 @@ export interface TableAppProps {
     sounds: { dice: string; robber: string };
 }
 
-const BOARD_NAME: Record<BoardSize, string> = {
-    standard: "standard board (19 hexes)",
-    large: "5-6 player board (30 hexes)",
-};
+/** A custom map loaded from a JSON file is kept here, so it survives reloads. */
+const CUSTOM_MAP_KEY = "catan-custom-map";
+
+function loadCustomMap(): MapDef | null {
+    try {
+        const raw = localStorage.getItem(CUSTOM_MAP_KEY);
+        if (!raw) return null;
+        const m = validateMap(JSON.parse(raw));
+        return typeof m === "string" ? null : m;
+    } catch {
+        return null;
+    }
+}
 
 export default function TableApp({ projector, ready, projectorUrl, sounds }: TableAppProps) {
     const viewKey = `${VIEW_KEY}.${projector ? "projector" : "main"}`;
@@ -709,6 +744,49 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [showLog, setShowLog] = useState(false);
     const [showHelp, setShowHelp] = useState(false);
     const [setup, setSetup] = useState(false);
+    const [customMap, setCustomMap] = useState<MapDef | null>(() => loadCustomMap());
+    const mapFileRef = useRef<HTMLInputElement>(null);
+    const openMapFile = useCallback(() => mapFileRef.current?.click(), []);
+    const mapFileInput = (
+        <input
+            ref={mapFileRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                file
+                    .text()
+                    .then((text) => {
+                        let raw: unknown;
+                        try {
+                            raw = JSON.parse(text);
+                        } catch {
+                            setHint(true);
+                            return say("That file is not valid JSON.");
+                        }
+                        const map = validateMap(raw);
+                        if (typeof map === "string") return say(map);
+                        try {
+                            localStorage.setItem(CUSTOM_MAP_KEY, JSON.stringify(map));
+                        } catch {
+                            // Storage full or blocked: the map still works for this session.
+                        }
+                        setCustomMap(map);
+                        const s = stateRef.current;
+                        if (s && !setup) {
+                            setState(newGame(s.players, map));
+                            setMode("play");
+                            setShownRollId(null);
+                        }
+                        say(`Custom map loaded: ${map.name}. It is in the M cycle and the setup screen.`);
+                    })
+                    .catch(() => say("Could not read that file."));
+            }}
+        />
+    );
     const [confirmNew, setConfirmNew] = useState(false);
     const [typed, setTyped] = useState("");
     const [active, setActive] = useState(true);
@@ -1108,15 +1186,23 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             }
             if (K === "N") {
                 if (confirmed("N", "deal a new board")) {
-                    freshBoard(newGame(s.players, s.board.size), `New board dealt: ${BOARD_NAME[s.board.size]}.`);
+                    freshBoard(newGame(s.players, s.board.layout), `New board dealt: ${s.board.mapName}.`);
                 }
                 return;
             }
             if (K === "M") {
-                const size: BoardSize = s.board.size === "standard" ? "large" : "standard";
-                if (confirmed("M", `switch to the ${BOARD_NAME[size]}`)) {
-                    freshBoard(newGame(s.players, size), `Map: ${BOARD_NAME[size]}.`);
+                // Cycle through the premade maps, then the custom map if one is loaded.
+                const ids = customMap ? [...PREMADE_MAP_IDS, "custom"] : PREMADE_MAP_IDS;
+                const at = ids.indexOf(s.board.map);
+                const nextId = ids[(at + 1) % ids.length];
+                const next = nextId === "custom" ? customMap : premadeMap(nextId);
+                if (next && confirmed("M", `switch to ${next.name}`)) {
+                    freshBoard(newGame(s.players, next), `Map: ${next.name}.`);
                 }
+                return;
+            }
+            if (K === "C") {
+                openMapFile();
                 return;
             }
             if (K === "P") {
@@ -1125,7 +1211,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     const next = withPlayerCount(s, count);
                     const resized = next.board !== s.board;
                     if (resized) {
-                        freshBoard(next, `${count} players: ${BOARD_NAME[next.board.size]}.`);
+                        freshBoard(next, `${count} players: ${next.board.mapName}.`);
                     } else {
                         setState(next);
                         say(`${count} players: ${next.players.map((p) => p.name).join(", ")}.`);
@@ -1162,6 +1248,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         placeRobber,
         confirmed,
         freshBoard,
+        customMap,
+        openMapFile,
     ]);
 
     useEffect(() => {
@@ -1175,10 +1263,13 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     if (!projector && (setup || !state)) {
         return (
             <>
+                {mapFileInput}
                 <SetupScreen
                     onCancel={state ? () => setSetup(false) : undefined}
-                    onStart={(players, size) => {
-                        setState(newGame(players, size));
+                    customMap={customMap}
+                    onLoadMap={openMapFile}
+                    onStart={(players, map) => {
+                        setState(newGame(players, map));
                         setSetup(false);
                         setMode("play");
                         setSelPlayer(0);
@@ -1203,6 +1294,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const started = gameStarted(state);
 
     return (
+        <>
+            {mapFileInput}
         <div
             className="fixed inset-0 z-40 bg-black overflow-hidden select-none text-white"
             style={{ cursor: controlsVisible ? undefined : "none" }}
@@ -1374,7 +1467,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
             {hint && !projector && !notice && !robberActive && (
                 <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-black/70 px-5 py-2 text-xl text-center whitespace-nowrap pointer-events-none">
-                    {state.players.length} players · {BOARD_NAME[state.board.size]} · Space rolls · ? shows all keys
+                    {state.players.length} players · {state.board.mapName} · Space rolls · ? shows all keys
                 </div>
             )}
 
@@ -1484,7 +1577,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     </button>
                     {!started && (
                         <button
-                            onClick={() => setState({ ...newGame(state.players, state.board.size), nextRoller: state.nextRoller })}
+                            onClick={() => setState({ ...newGame(state.players, state.board.layout), nextRoller: state.nextRoller })}
                             className="px-3 py-2 rounded-lg bg-white/10"
                             title="Deal a new random board (N)"
                         >
@@ -1497,5 +1590,6 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </div>
             </div>
         </div>
+        </>
     );
 }

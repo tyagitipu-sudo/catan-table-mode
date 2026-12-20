@@ -6,6 +6,8 @@ import {
     cycleBuilding,
     defaultPlayers,
     generateBoard,
+    validateMap,
+    type MapDef,
     matchRobberCode,
     terrainForKey,
     withPlayerCount,
@@ -218,4 +220,71 @@ test("a 7 puts the game in robber mode with nothing produced", () => {
     const moved = moveRobber(g, 3);
     assert.equal(moved.robberPending, false);
     assert.equal(moved.robber, 3);
+});
+
+test("premade maps have the expected hex counts", () => {
+    assert.equal(generateBoard("standard", seeded(1)).hexes.length, 19);
+    assert.equal(generateBoard("large", seeded(1)).hexes.length, 30);
+    const island = generateBoard("small-island", seeded(1));
+    assert.equal(island.hexes.length, 7);
+    assert.equal(island.hexes.filter((h) => h.terrain === "desert").length, 1);
+    assert.equal(island.mapName, "Small island (7 hexes, 3-4 players)");
+    const ring = generateBoard("ring", seeded(1));
+    assert.equal(ring.hexes.length, 12);
+});
+
+test("ring map leaves the middle open", () => {
+    const ring = generateBoard("ring", seeded(4));
+    // The lake: a hex centre at the origin is not part of the map.
+    assert.ok(!ring.hexes.some((h) => Math.abs(h.x) < 1 && Math.abs(h.y) < 1));
+});
+
+test("every premade map deals numbers only on land, never 7", () => {
+    for (const id of ["standard", "large", "small-island", "ring"]) {
+        for (let seed = 1; seed <= 20; seed++) {
+            const b = generateBoard(id, seeded(seed));
+            for (const h of b.hexes) {
+                if (h.terrain === "desert") assert.equal(h.number, null);
+                else assert.ok(h.number !== null && h.number >= 2 && h.number <= 12 && h.number !== 7);
+            }
+        }
+    }
+});
+
+test("custom map: fixed terrain and numbers are kept", () => {
+    const raw = {
+        name: "Test",
+        cells: [
+            { q: 0, r: 0, terrain: "ore", number: 6 },
+            { q: 1, r: 0 },
+            { q: 0, r: 1 },
+            { q: -1, r: 1 },
+        ],
+        terrain: { wood: 2, brick: 1 },
+        numbers: [8, 9, 10],
+        ports: ["any"],
+    };
+    const map = validateMap(raw);
+    assert.equal(typeof map === "string", false);
+    const b = generateBoard(map as MapDef, seeded(3));
+    assert.equal(b.map, "custom");
+    assert.equal(b.mapName, "Test");
+    const first = b.hexes[0];
+    assert.equal(first.terrain, "ore");
+    assert.equal(first.number, 6);
+    assert.equal(b.hexes.length, 4);
+});
+
+test("custom map validation explains what is wrong", () => {
+    assert.match(String(validateMap({ cells: [{ q: 0, r: 0 }] })), /at least 3/);
+    assert.match(String(validateMap({ cells: [{ q: 0, r: 0 }, { q: 0, r: 0 }, { q: 1, r: 0 }] })), /listed twice/);
+    assert.match(String(validateMap({ cells: [{ q: 0, r: 0, terrain: "lava" }, { q: 1, r: 0 }, { q: 1, r: 1 }] })), /Unknown terrain/);
+    assert.match(String(validateMap({ cells: [{ q: 0, r: 0 }, { q: 1, r: 0 }, { q: 1, r: 1 }], numbers: [1] })), /2 to 12/);
+});
+
+test("a chosen map survives a player count change", () => {
+    const g = newGame(defaultPlayers(4), "small-island", seeded(6));
+    const six = withPlayerCount(g, 6, seeded(6));
+    assert.equal(six.board, g.board);
+    assert.equal(six.players.length, 6);
 });

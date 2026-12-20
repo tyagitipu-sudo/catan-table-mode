@@ -54,6 +54,12 @@ export interface Port extends Point {
 
 export interface Board {
     size: BoardSize;
+    /** Which map this is: a premade id, or "custom" for a loaded map file. */
+    map: string;
+    /** Human name shown on screen. */
+    mapName: string;
+    /** The layout it was dealt from, so "new board" can deal the same map again. */
+    layout: MapDef;
     hexes: Hex[];
     /** Sea hexes around the island, for drawing only. */
     sea: Point[];
@@ -138,22 +144,66 @@ export const PIPS: Record<number, number> = {
     12: 1,
 };
 
-interface BoardSpec {
-    rows: number[];
-    terrain: Record<Terrain, number>;
+/* ------------------------------------------------------------------ */
+/* Maps: a map is a set of hex cells in axial coordinates (q, r).       */
+/* Any shape works, including holes. Premade maps and loaded JSON maps  */
+/* use the same format.                                                 */
+/* ------------------------------------------------------------------ */
+
+/** One hex. Terrain and number are optional: unset ones are dealt at random. */
+export interface MapCell {
+    q: number;
+    r: number;
+    terrain?: Terrain;
+    number?: number | null;
+}
+
+export interface MapDef {
+    id: string;
+    name: string;
+    size: BoardSize;
+    cells: MapCell[];
+    /** How many of each terrain to deal into cells without a fixed terrain. */
+    terrain: Partial<Record<Terrain, number>>;
+    /** Number tokens to deal into cells without a fixed number. */
     numbers: number[];
+    /** Harbors, placed around the coast in a shuffled order. */
     ports: (Resource | "any")[];
 }
 
-const SPECS: Record<BoardSize, BoardSpec> = {
+const MAX_CELLS = 60;
+
+/** Axial cells for a centred row layout (rows of hexes, top to bottom). */
+function cellsFromRows(rows: number[]): MapCell[] {
+    const cells: MapCell[] = [];
+    const n = rows.length;
+    rows.forEach((len, row) => {
+        const r = row - Math.floor((n - 1) / 2);
+        for (let i = 0; i < len; i++) {
+            // Column offset of this hex, in whole hexes, so that rows stay centred.
+            const x = i - (len - 1) / 2;
+            const q = Math.round(x - r / 2);
+            cells.push({ q, r });
+        }
+    });
+    return cells;
+}
+
+const PREMADE: Record<string, MapDef> = {
     standard: {
-        rows: [3, 4, 5, 4, 3],
+        id: "standard",
+        name: "Standard board (19 hexes)",
+        size: "standard",
+        cells: cellsFromRows([3, 4, 5, 4, 3]),
         terrain: { wood: 4, brick: 3, wool: 4, wheat: 4, ore: 3, desert: 1 },
         numbers: [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12],
         ports: ["any", "any", "any", "any", "wood", "brick", "wool", "wheat", "ore"],
     },
     large: {
-        rows: [3, 4, 5, 6, 5, 4, 3],
+        id: "large",
+        name: "5-6 player board (30 hexes)",
+        size: "large",
+        cells: cellsFromRows([3, 4, 5, 6, 5, 4, 3]),
         terrain: { wood: 6, brick: 5, wool: 6, wheat: 6, ore: 5, desert: 2 },
         numbers: [
             2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 8, 8, 8, 9, 9, 9, 10, 10,
@@ -164,7 +214,108 @@ const SPECS: Record<BoardSize, BoardSpec> = {
             "wood", "brick", "wool", "wool", "wheat", "ore",
         ],
     },
+    "small-island": {
+        id: "small-island",
+        name: "Small island (7 hexes, 3-4 players)",
+        size: "standard",
+        cells: [
+            { q: 0, r: 0 },
+            { q: 1, r: 0 },
+            { q: 1, r: -1 },
+            { q: 0, r: -1 },
+            { q: -1, r: 0 },
+            { q: -1, r: 1 },
+            { q: 0, r: 1 },
+        ],
+        terrain: { wood: 2, brick: 1, wheat: 2, ore: 1, desert: 1 },
+        numbers: [3, 4, 5, 9, 10, 11],
+        ports: ["any", "any", "wheat"],
+    },
+    ring: {
+        id: "ring",
+        name: "Ring of islands (12 hexes around a lake)",
+        size: "large",
+        // Every hex 2 steps from the centre, so the middle is open water.
+        cells: [
+            { q: 2, r: 0 }, { q: 2, r: -1 }, { q: 2, r: -2 }, { q: 1, r: -2 }, { q: 0, r: -2 }, { q: -1, r: -1 },
+            { q: -2, r: 0 }, { q: -2, r: 1 }, { q: -2, r: 2 }, { q: -1, r: 2 }, { q: 0, r: 2 }, { q: 1, r: 1 },
+        ],
+        terrain: { wood: 3, brick: 2, wool: 2, wheat: 3, ore: 1, desert: 1 },
+        numbers: [2, 3, 4, 4, 5, 6, 8, 9, 10, 11, 12],
+        ports: ["any", "any", "any", "wood", "brick", "wheat"],
+    },
 };
+
+/** Premade maps, in the order the M key cycles through them. */
+export const PREMADE_MAP_IDS = ["standard", "large", "small-island", "ring"];
+
+export function premadeMap(id: string): MapDef | undefined {
+    return PREMADE[id];
+}
+
+const TERRAINS: Terrain[] = ["wood", "brick", "wool", "wheat", "ore", "desert"];
+const PORTS: (Resource | "any")[] = ["any", "wood", "brick", "wool", "wheat", "ore"];
+
+/**
+ * Checks a map loaded from a file. Returns the map, or a message saying what is wrong.
+ * Format: {"name": "...", "cells": [{"q":0,"r":0,"terrain":"wood","number":6}, ...],
+ *          "terrain": {"wood":3,...}, "numbers": [...], "ports": [...]}
+ */
+export function validateMap(raw: unknown): MapDef | string {
+    if (!raw || typeof raw !== "object") return "The file is not a map object.";
+    const m = raw as Record<string, unknown>;
+    if (!Array.isArray(m.cells) || m.cells.length < 3) return "A map needs at least 3 cells.";
+    if (m.cells.length > MAX_CELLS) return `A map can have at most ${MAX_CELLS} cells.`;
+    const seen = new Set<string>();
+    const cells: MapCell[] = [];
+    for (const c of m.cells as Record<string, unknown>[]) {
+        if (!Number.isInteger(c?.q) || !Number.isInteger(c?.r)) return "Every cell needs integer q and r.";
+        const key = `${c.q},${c.r}`;
+        if (seen.has(key)) return `Cell ${key} is listed twice.`;
+        seen.add(key);
+        const cell: MapCell = { q: c.q as number, r: c.r as number };
+        if (c.terrain !== undefined) {
+            if (!TERRAINS.includes(c.terrain as Terrain)) return `Unknown terrain "${String(c.terrain)}".`;
+            cell.terrain = c.terrain as Terrain;
+        }
+        if (c.number !== undefined) {
+            const n = c.number;
+            if (n !== null && !(Number.isInteger(n) && (n as number) >= 2 && (n as number) <= 12)) {
+                return "Number tokens must be 2 to 12, or null for the desert.";
+            }
+            cell.number = n as number | null;
+        }
+        cells.push(cell);
+    }
+    const terrain: Partial<Record<Terrain, number>> = {};
+    if (m.terrain !== undefined) {
+        if (!m.terrain || typeof m.terrain !== "object") return '"terrain" must be an object of counts.';
+        for (const [k, v] of Object.entries(m.terrain as Record<string, unknown>)) {
+            if (!TERRAINS.includes(k as Terrain) || !Number.isInteger(v) || (v as number) < 0) {
+                return `Bad terrain count for "${k}".`;
+            }
+            terrain[k as Terrain] = v as number;
+        }
+    }
+    const numbers = m.numbers === undefined ? [] : (m.numbers as unknown[]);
+    if (!Array.isArray(numbers) || !numbers.every((n) => Number.isInteger(n) && (n as number) >= 2 && (n as number) <= 12)) {
+        return '"numbers" must be a list of numbers 2 to 12.';
+    }
+    const ports = m.ports === undefined ? [] : (m.ports as unknown[]);
+    if (!Array.isArray(ports) || !ports.every((p) => PORTS.includes(p as Resource | "any"))) {
+        return '"ports" must be a list of: any, wood, brick, wool, wheat, ore.';
+    }
+    const name = typeof m.name === "string" && m.name.trim() ? m.name.trim().slice(0, 60) : "Custom map";
+    return {
+        id: "custom",
+        name,
+        size: cells.length > 19 ? "large" : "standard",
+        cells,
+        terrain,
+        numbers: numbers as number[],
+        ports: ports as (Resource | "any")[],
+    };
+}
 
 export function boardSizeForPlayers(count: number): BoardSize {
     return count > 4 ? "large" : "standard";
@@ -221,29 +372,48 @@ function redNumbersTouch(hexes: Hex[]): boolean {
  * Builds a random board. Number tokens are re-dealt until no 6 or 8 sit next
  * to each other, a common table rule that keeps the board fair.
  */
-export function generateBoard(size: BoardSize, rng: Rng = Math.random): Board {
-    const spec = SPECS[size];
-    const centres: Point[] = [];
-    const n = spec.rows.length;
-    spec.rows.forEach((len, r) => {
-        for (let i = 0; i < len; i++) {
-            centres.push({
-                x: (i - (len - 1) / 2) * HEX_WIDTH,
-                y: (r - (n - 1) / 2) * 1.5 * HEX_SIZE,
-            });
-        }
-    });
+/** Deals a map: fixed cells keep their terrain and number, the rest are shuffled. */
+export function generateBoard(input: BoardSize | MapDef, rng: Rng = Math.random): Board {
+    const def = typeof input === "string" ? PREMADE[input] : input;
+    const cells = def.cells;
+    const centres: Point[] = cells.map((c) => ({
+        x: HEX_WIDTH * (c.q + c.r / 2),
+        y: 1.5 * HEX_SIZE * c.r,
+    }));
 
+    // Terrain still to deal: the map's counts minus the terrain already fixed on cells.
+    const left: Partial<Record<Terrain, number>> = { ...def.terrain };
+    let unfixedTerrain = 0;
+    for (const c of cells) {
+        if (c.terrain) left[c.terrain] = (left[c.terrain] ?? 0) - 1;
+        else unfixedTerrain++;
+    }
     const terrainBag: Terrain[] = [];
-    (Object.keys(spec.terrain) as Terrain[]).forEach((t) => {
-        for (let i = 0; i < spec.terrain[t]; i++) terrainBag.push(t);
+    (Object.keys(left) as Terrain[]).forEach((t) => {
+        for (let i = 0; i < Math.max(0, left[t] ?? 0); i++) terrainBag.push(t);
     });
+    while (terrainBag.length < unfixedTerrain) terrainBag.push(RESOURCES[Math.floor(rng() * RESOURCES.length)]);
+    terrainBag.length = unfixedTerrain;
+
+    // Numbers still to deal: the map's tokens minus the ones fixed on cells.
+    const numberPool = [...def.numbers];
+    for (const c of cells) {
+        if (typeof c.number === "number") {
+            const i = numberPool.indexOf(c.number);
+            if (i >= 0) numberPool.splice(i, 1);
+        }
+    }
+    const fallbackNumbers = [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
 
     const vertices: Record<string, Point> = {};
     let hexes: Hex[] = [];
     for (let attempt = 0; attempt < 500; attempt++) {
-        const terrain = shuffle(terrainBag, rng);
-        const numbers = shuffle(spec.numbers, rng);
+        const dealt = shuffle(terrainBag, rng);
+        let ti = 0;
+        const terrains: Terrain[] = cells.map((c) => c.terrain ?? dealt[ti++]);
+        const needNumber = cells.filter((c, i) => c.number === undefined && terrains[i] !== "desert").length;
+        const numbers = shuffle(numberPool, rng);
+        while (numbers.length < needNumber) numbers.push(fallbackNumbers[numbers.length % fallbackNumbers.length]);
         let ni = 0;
         hexes = centres.map((c, id) => {
             const corners = hexCorners(c);
@@ -252,14 +422,13 @@ export function generateBoard(size: BoardSize, rng: Rng = Math.random): Board {
                 vertices[k] = { x: Math.round(p.x), y: Math.round(p.y) };
                 return k;
             });
-            return {
-                id,
-                x: c.x,
-                y: c.y,
-                terrain: terrain[id],
-                number: terrain[id] === "desert" ? null : numbers[ni++],
-                vertices: keys,
-            };
+            const terrain = terrains[id];
+            const fixed = cells[id].number;
+            let number: number | null;
+            if (terrain === "desert") number = null;
+            else if (fixed !== undefined) number = fixed;
+            else number = numbers[ni++];
+            return { id, x: c.x, y: c.y, terrain, number, vertices: keys };
         });
         if (!redNumbersTouch(hexes)) break;
     }
@@ -300,7 +469,7 @@ export function generateBoard(size: BoardSize, rng: Rng = Math.random): Board {
         })
         .sort((p, q) => p.angle - q.angle);
 
-    const portTypes = shuffle(spec.ports, rng);
+    const portTypes = shuffle(def.ports, rng);
     const step = coast.length / portTypes.length;
     const offset = Math.floor(rng() * coast.length);
     const ports: Port[] = portTypes.map((type, i) => {
@@ -318,12 +487,12 @@ export function generateBoard(size: BoardSize, rng: Rng = Math.random): Board {
         };
     });
 
-    return { size, hexes, sea, vertices, ports };
+    return { size: def.size, map: def.id, mapName: def.name, layout: def, hexes, sea, vertices, ports };
 }
 
 export function newGame(
     players: TablePlayer[],
-    size: BoardSize = boardSizeForPlayers(players.length),
+    size: BoardSize | MapDef = boardSizeForPlayers(players.length),
     rng: Rng = Math.random,
 ): TableState {
     const board = generateBoard(size, rng);
@@ -528,8 +697,10 @@ export function withPlayerCount(state: TableState, count: number, rng: Rng = Mat
         if (players.length >= count) break;
         if (!players.some((p) => p.color === c.hex)) players.push({ name: c.name, color: c.hex });
     }
+    // Only the automatic maps follow the player count; a chosen map stays as it is.
+    const auto = state.board.map === "standard" || state.board.map === "large";
     const size = boardSizeForPlayers(count);
-    if (size !== state.board.size) {
+    if (auto && size !== state.board.size) {
         return { ...newGame(players, size, rng), nextRoller: 0 };
     }
     return { ...state, players, nextRoller: state.nextRoller % count };

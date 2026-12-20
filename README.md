@@ -90,3 +90,14 @@ Layout:
 
 - Terrain tiles: [Kenney Hexagon Pack](https://kenney.nl/assets/hexagon-pack) (CC0 1.0), recoloured, with resource icons from [Twemoji](https://github.com/twitter/twemoji) by Twitter, Inc. and contributors (CC BY 4.0).
 - Sounds: [earshot](https://github.com/Leonxlnx/earshot) by Leon Lin (MIT), rendered from CC0 recordings.
+
+## Maps
+
+Press **M** to cycle the premade maps: standard (19 hexes), 5-6 player (30 hexes), a small 3-4 player island (7 hexes) and a ring of islands around a lake (12 hexes). The setup screen (G) has the same choice.
+
+To play your own layout, press **C** and pick a map file (or use "Load map file…" on the setup screen). The map is kept in the browser, so it's still in the M cycle after a reboot. `pi/maps/example-custom-map.json` shows the format:
+
+- `cells`: the hexes, in axial coordinates `q` (across) and `r` (down the screen). Any shape works, including holes. Up to 60 cells.
+- `terrain` (optional): how many of each terrain to shuffle into the cells that don't set their own. Set `"terrain"` on a cell to fix it.
+- `numbers` (optional): number tokens 2-12 to shuffle onto the land. Set `"number"` on a cell to fix it, or `null` for the desert.
+- `ports` (optional): harbors, from `any`, `wood`, `brick`, `wool`, `wheat`, `ore`.
