@@ -93,7 +93,15 @@ function loadState(): TableState | null {
         const raw = localStorage.getItem(STATE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        return isTableState(parsed) ? parsed : null;
+        if (!isTableState(parsed)) return null;
+        // Games saved before maps existed: record the standard or large layout they used.
+        const board = parsed.board as TableState["board"] & Partial<TableState["board"]>;
+        if (!board.layout) {
+            const layout = premadeMap(board.size);
+            if (!layout) return null;
+            parsed.board = { ...board, map: layout.id, mapName: layout.name, layout };
+        }
+        return parsed;
     } catch {
         return null;
     }
