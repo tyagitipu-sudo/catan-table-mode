@@ -42,7 +42,7 @@ N, M and P need a second press once a game has started, so a stray key can't wip
 
 A 7 shows a red warning ("anyone with more than 7 cards discards half") and puts
 the board straight into robber mode. Move the robber on the table, then type the
-hex it now stands on as **resource letter + number**:
+hex it now stands on as **number + resource letter**:
 
 | Letter | Hex |
 | --- | --- |
@@ -53,7 +53,7 @@ hex it now stands on as **resource letter + number**:
 | O | Ore |
 | D | Desert (no number) |
 
-Examples: `W6` grain 6, `O10` ore 10, `S3` wool 3, `D` desert. If two hexes of the
+Examples: `6W` grain 6, `10O` ore 10, `3S` wool 3, `D` desert (no number). If two hexes of the
 same resource share that number, both flash with a 1 and a 2 on them: press
 the one the robber is on. Backspace fixes a typo; U undoes the 7.
 

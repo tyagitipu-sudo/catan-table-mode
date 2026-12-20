@@ -130,10 +130,10 @@ test("builds after the first roll are logged as spending", () => {
     assert.equal(t.spent.wheat, 3);
 });
 
-test("robber code: letter + number finds the hex, skipping the robber's own hex", () => {
+test("robber code: number + letter finds the hex, skipping the robber's own hex", () => {
     const g = newGame(players, "standard", seeded(5));
     const target = g.board.hexes.find((h) => h.terrain === "wheat" && h.number !== null)!;
-    const r = matchRobberCode(g.board, `w${target.number}`, g.robber);
+    const r = matchRobberCode(g.board, `${target.number}w`, g.robber);
     assert.equal(r.status, "match");
     if (r.status === "match") {
         assert.ok(r.hexes.includes(target.id));
@@ -143,7 +143,7 @@ test("robber code: letter + number finds the hex, skipping the robber's own hex"
         }
     }
     // The robber's own hex is never offered.
-    const here = matchRobberCode(g.board, `W${target.number}`, target.id);
+    const here = matchRobberCode(g.board, `${target.number}W`, target.id);
     if (here.status === "match") assert.ok(!here.hexes.includes(target.id));
 });
 
@@ -151,11 +151,13 @@ test("robber code: partial, two-digit numbers, desert and bad codes", () => {
     const g = newGame(players, "standard", seeded(9));
     assert.equal(matchRobberCode(g.board, "", g.robber).status, "empty");
     assert.equal(matchRobberCode(g.board, "O", g.robber).status, "partial");
-    assert.equal(matchRobberCode(g.board, "O1", g.robber).status, "partial");
+    assert.equal(matchRobberCode(g.board, "1", g.robber).status, "partial");
+    assert.equal(matchRobberCode(g.board, "6", g.robber).status, "partial");
     assert.equal(matchRobberCode(g.board, "X6", g.robber).status, "none");
-    assert.equal(matchRobberCode(g.board, "W7", g.robber).status, "none");
+    assert.equal(matchRobberCode(g.board, "7W", g.robber).status, "none");
+    assert.equal(matchRobberCode(g.board, "W6", g.robber).status, "none", "old letter-first order is no longer accepted");
     const ten = g.board.hexes.find((h) => h.number === 10)!;
-    const code = `${ten.terrain === "wheat" ? "W" : ten.terrain === "wood" ? "L" : ten.terrain === "brick" ? "B" : ten.terrain === "wool" ? "S" : "O"}10`;
+    const code = `10${ten.terrain === "wheat" ? "W" : ten.terrain === "wood" ? "L" : ten.terrain === "brick" ? "B" : ten.terrain === "wool" ? "S" : "O"}`;
     const r = matchRobberCode(g.board, code, g.robber);
     assert.equal(r.status, "match");
     // Robber starts on the only desert, so D has nowhere to go; elsewhere it finds the desert.
@@ -181,7 +183,7 @@ test("robber code: two hexes of one resource with the same number both match", (
         if (!dup) continue;
         const h = g.board.hexes[dup[1][0]];
         const letter = { wheat: "W", wood: "L", brick: "B", wool: "S", ore: "O", desert: "D" }[h.terrain];
-        const r = matchRobberCode(g.board, `${letter}${h.number}`, g.robber);
+        const r = matchRobberCode(g.board, `${h.number}${letter}`, g.robber);
         assert.equal(r.status, "match");
         if (r.status === "match") assert.deepEqual(r.hexes.sort(), dup[1].sort());
         return;
@@ -365,8 +367,8 @@ test("the robber cannot be moved onto a hex in the fog, and a fog-less game has 
     const g = newGame(players, "standard", seeded(7), true);
     const id = Number(Object.keys(g.fog!)[0]);
     assert.equal(moveRobber(g, id), g);
-    assert.equal(matchRobberCode(g.board, "W6", g.robber, g.fog).status === "match"
-        ? (matchRobberCode(g.board, "W6", g.robber, g.fog) as { hexes: number[] }).hexes.includes(id) : false, false);
+    assert.equal(matchRobberCode(g.board, "6W", g.robber, g.fog).status === "match"
+        ? (matchRobberCode(g.board, "6W", g.robber, g.fog) as { hexes: number[] }).hexes.includes(id) : false, false);
     assert.equal(newGame(players, "standard", seeded(7)).fog, undefined);
 });
 

@@ -866,7 +866,7 @@ export function withPlayerCount(state: TableState, count: number, rng: Rng = Mat
 }
 
 /* ------------------------------------------------------------------ */
-/* Robber codes: resource letter + number, e.g. W6 = wheat six          */
+/* Robber codes: number + resource letter, e.g. 6W = wheat six         */
 /* ------------------------------------------------------------------ */
 
 /** Letter typed for each terrain. W is wheat, so wool is S (sheep) and wood is L (lumber). */
@@ -891,17 +891,18 @@ export function terrainForKey(key: string): Terrain | null {
 
 export type RobberCodeResult =
     | { status: "empty" }
-    /** More keys needed, e.g. "W" or "W1". */
-    | { status: "partial"; terrain: Terrain }
+    /** More keys needed, e.g. "6" (number first, letter to come) or "W" (letter first, number to come). */
+    | { status: "partial"; terrain: Terrain | null }
     /** No such hex (wrong letter, or that resource has no such number). */
     | { status: "none"; terrain: Terrain | null; number: number | null }
     /** One or more hexes match; more than one means a second key picks. */
     | { status: "match"; hexes: number[] };
 
 /**
- * Reads a robber code such as "W6", "o10" or "D". The hex the robber is on
- * now is left out, since the robber has to move. Numbers 10-12 need both
- * digits; "1" alone waits for the second.
+ * Reads a robber code such as "6W", "10o" or "D". Number first, then the
+ * resource letter; the desert is just "D". The hex the robber is on now is
+ * left out, since the robber has to move. Numbers 10-12 need both digits;
+ * "1" alone waits for the second.
  */
 export function matchRobberCode(
     board: Board,
@@ -911,19 +912,32 @@ export function matchRobberCode(
 ): RobberCodeResult {
     const c = code.trim().toUpperCase();
     if (!c) return { status: "empty" };
-    const terrain = terrainForKey(c[0]);
-    if (!terrain) return { status: "none", terrain: null, number: null };
-    const rest = c.slice(1);
-    const pick = (fn: (h: Hex) => boolean) =>
+    const pick = (terrain: Terrain, fn: (h: Hex) => boolean) =>
         board.hexes.filter((h) => h.terrain === terrain && h.id !== robber && !fog[h.id] && fn(h)).map((h) => h.id);
-    if (terrain === "desert") {
-        const hexes = pick(() => true);
-        return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: null };
+    // A lone letter: the desert is complete, any other resource waits for its number.
+    if (/^[A-Z]$/.test(c)) {
+        const terrain = terrainForKey(c);
+        if (!terrain) return { status: "none", terrain: null, number: null };
+        if (terrain === "desert") {
+            const hexes = pick(terrain, () => true);
+            return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: null };
+        }
+        return { status: "partial", terrain };
     }
-    if (!rest || rest === "1") return { status: "partial", terrain };
-    if (!/^\d{1,2}$/.test(rest)) return { status: "none", terrain, number: null };
-    const n = Number(rest);
-    const hexes = pick((h) => h.number === n);
+    // A lone number (or the first digit of 10-12) waits for the letter.
+    if (/^\d{1,2}$/.test(c)) {
+        const n = Number(c);
+        if (n < 1 || n > 12) return { status: "none", terrain: null, number: n };
+        return { status: "partial", terrain: null };
+    }
+    const m = /^(\d{1,2})([A-Z])$/.exec(c);
+    if (!m) return { status: "none", terrain: null, number: null };
+    const n = Number(m[1]);
+    const terrain = terrainForKey(m[2]);
+    // Out-of-range numbers (0, 13, 66) are reported by number alone so the screen can say "Numbers run 2 to 12".
+    if (n < 2 || n > 12) return { status: "none", terrain: null, number: n };
+    if (!terrain || terrain === "desert") return { status: "none", terrain, number: n };
+    const hexes = pick(terrain, (h) => h.number === n);
     return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: n };
 }
 

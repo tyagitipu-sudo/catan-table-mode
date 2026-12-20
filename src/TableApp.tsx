@@ -474,7 +474,70 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
 /* Setup                                                               */
 /* ------------------------------------------------------------------ */
 
-/** Title screen: the first thing the table window shows. Up/Down + Enter, or click. */
+type NavItem = { id: string; key?: string; run: () => void };
+
+/**
+ * Keyboard for a menu screen (no Tab needed). Up/Down move a highlight through the items,
+ * Enter or Space activates the highlighted one, Escape goes back, and a letter or digit runs the
+ * item that shows it in brackets. Typing into a text box is left alone.
+ */
+function useMenuNav(items: NavItem[], onBack: (() => void) | undefined, letters: Record<string, () => void> = {}) {
+    const [sel, setSel] = useState(0);
+    const cur = Math.min(sel, Math.max(0, items.length - 1));
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            // Typing in a text box (name boxes in setup): Enter and Space type normally, Escape leaves the box only.
+            if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+                if (e.key === "Escape") (e.target as HTMLElement).blur();
+                return;
+            }
+            if (e.altKey || e.ctrlKey || e.metaKey) return;
+            const n = items.length;
+            if (!n) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setSel((i) => (Math.min(i, n - 1) + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+                return;
+            }
+            if (e.key === "Escape") {
+                onBack?.();
+                return;
+            }
+            if (e.key === "Enter" || (e.key === " " && !(e.target instanceof HTMLInputElement))) {
+                e.preventDefault();
+                items[cur]?.run();
+                return;
+            }
+            if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+            if (e.key.length !== 1) return;
+            const k = e.key.toLowerCase();
+            if (letters[k]) {
+                e.preventDefault();
+                letters[k]();
+                return;
+            }
+            const at = items.findIndex((it) => it.key?.toLowerCase() === k);
+            if (at >= 0) {
+                e.preventDefault();
+                setSel(at);
+                items[at].run();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    });
+    return [cur, setSel] as const;
+}
+
+/** Colour keys in the setup screen, in PIECE_COLORS order (Red, Blue, White, Orange, Green, Brown). */
+const COLOUR_KEYS = ["R", "B", "W", "O", "G", "N"];
+
+/** Shortcut shown in round brackets after a button's text, e.g. "New game (E)". */
+function Key({ k }: { k?: string }) {
+    return k ? <span className="opacity-70 font-normal"> ({k})</span> : null;
+}
+
+/** Title screen: the first thing the table window shows. Up/Down + Enter, or a letter key. */
 function MainMenu({
     summary,
     onContinue,
@@ -494,42 +557,44 @@ function MainMenu({
 }) {
     // Ending a game asks twice: the first press arms it, the second ends it.
     const [ending, setEnding] = useState(false);
-    const items: { label: string; hint: string; run: () => void; primary?: boolean }[] = [
-        ...(summary ? [{ label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
-        { label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
-        { label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit },
+    // Set when the browser refused window.close(), so the player is told how to close it.
+    const [exitBlocked, setExitBlocked] = useState(false);
+    const items: { key: string; label: string; hint: string; run: () => void; primary?: boolean }[] = [
+        ...(summary ? [{ key: "K", label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
+        { key: "E", label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
+        { key: "A", label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit },
         ...(summary
             ? [
                   {
+                      key: "X",
                       label: ending ? "Really end the game?" : "End game",
                       hint: ending ? "Press again to clear this game: rolls, log and board" : "Finish and clear the current game",
                       run: () => (ending ? onEnd() : setEnding(true)),
                   },
               ]
             : []),
-        { label: "Keys", hint: "Every keyboard shortcut", run: onKeys },
-        { label: "Full screen", hint: "Toggle with F any time", run: onFullscreen },
+        { key: "Q", label: "Keys", hint: "Every keyboard shortcut", run: onKeys },
+        { key: "F", label: "Full screen", hint: "Toggle with F any time", run: onFullscreen },
+        {
+            key: "I",
+            label: "Exit",
+            hint: "Close this window",
+            run: () => {
+                // A page the browser did not open ignores window.close(); if it is still here, say how to close it.
+                window.setTimeout(() => setExitBlocked(true), 300);
+                window.close();
+            },
+        },
     ];
-    const [sel, setSel] = useState(0);
+    const [sel, setSel] = useMenuNav(
+        items.map((it) => ({ id: it.key, key: it.key, run: it.run })),
+        summary ? onContinue : undefined,
+    );
+    // Arming "End game" is undone by moving the highlight anywhere else.
+    const endIdx = items.findIndex((it) => it.key === "X");
     useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.altKey) return;
-            if (e.key === "ArrowDown") {
-                setEnding(false);
-                setSel((i) => (i + 1) % items.length);
-            } else if (e.key === "ArrowUp") {
-                setEnding(false);
-                setSel((i) => (i + items.length - 1) % items.length);
-            }
-            else if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                items[sel]?.run();
-            } else if (e.key === "Escape" && summary) onContinue();
-            else if (e.key === "f" || e.key === "F") onFullscreen();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    });
+        if (sel !== endIdx) setEnding(false);
+    }, [sel, endIdx]);
 
     // A flower of seven tiles as the emblem.
     const S = 62;
@@ -556,6 +621,7 @@ function MainMenu({
                         {items.map((it, i) => (
                             <button
                                 key={it.label}
+                                tabIndex={-1}
                                 onClick={it.run}
                                 onMouseEnter={() => {
                                     if (i !== sel) setEnding(false);
@@ -565,12 +631,18 @@ function MainMenu({
                                     sel === i ? "bg-[#ffe14d] text-black scale-[1.02]" : it.primary ? "bg-white/15" : "bg-white/5"
                                 }`}
                             >
-                                <div className="text-xl font-bold">{it.label}</div>
+                                <div className="text-xl font-bold">
+                                    {it.label}
+                                    <Key k={it.key} />
+                                </div>
                                 <div className={`text-sm ${sel === i ? "text-black/70" : "text-white/55"}`}>{it.hint}</div>
                             </button>
                         ))}
                     </div>
-                    <div className="mt-6 text-sm text-white/40">Up/Down + Enter · Tab opens this menu during a game</div>
+                    {exitBlocked && <div className="mt-4 text-lg font-bold text-[#ffe14d]">Close this window with Alt+F4</div>}
+                    <div className="mt-6 text-sm text-white/40">
+                        Up/Down + Enter, or press the key in brackets{summary ? " · Esc: continue game" : ""} · Tab opens this menu during a game
+                    </div>
                 </div>
             </div>
         </div>
@@ -626,6 +698,52 @@ function SetupScreen({
         onStart(players, chosenMap(), fog);
     };
 
+    // Colour of a player row. Clicking a colour a taken one swaps with it.
+    const pickColour = (i: number, ci: number) => {
+        const next = colors.slice();
+        const takenBy = colors.slice(0, count).indexOf(ci);
+        if (takenBy >= 0 && takenBy !== i) next[takenBy] = colors[i];
+        next[i] = ci;
+        setColors(next);
+        const n = names.slice();
+        if (n[i] === PIECE_COLORS[colors[i]].name) n[i] = PIECE_COLORS[ci].name;
+        setNames(n);
+    };
+    // Keyboard: the colour letters set the colour of the row the highlight is in (or was last in).
+    const [activeRow, setActiveRow] = useState(0);
+    const mapOptions = ["auto", ...PREMADE_MAP_IDS.filter((id) => id !== "standard" && id !== "large"), ...(customMap ? ["custom"] : [])];
+    const cycleMap = () => setChoice(mapOptions[(mapOptions.indexOf(choice) + 1) % mapOptions.length]);
+
+    const items: NavItem[] = [
+        ...[3, 4, 5, 6].map((n) => ({ id: `n${n}`, key: String(n), run: () => setCount(n) })),
+        ...Array.from({ length: count }).flatMap((_, i) =>
+            PIECE_COLORS.map((_c, ci) => ({
+                id: `c${i}-${ci}`,
+                run: () => {
+                    setActiveRow(i);
+                    pickColour(i, ci);
+                },
+            })),
+        ),
+        { id: "map", key: "M", run: cycleMap },
+        { id: "fog", key: "Y", run: () => setFog((f) => !f) },
+        { id: "shuffle", key: "Z", run: () => setReshuffle((n) => n + 1) },
+        { id: "start", key: "S", run: start },
+        ...(onCancel ? [{ id: "back", key: "D", run: onCancel }] : []),
+        { id: "menu", key: "Q", run: onMenu },
+    ];
+    const letters: Record<string, () => void> = Object.fromEntries(
+        COLOUR_KEYS.map((k, ci) => [k.toLowerCase(), () => pickColour(activeRow, ci)]),
+    );
+    const [sel, setSel] = useMenuNav(items, onCancel ?? onMenu, letters);
+    const cur = items[sel]?.id;
+    useEffect(() => {
+        const m = /^c(\d+)-/.exec(cur ?? "");
+        if (m) setActiveRow(Number(m[1]));
+    }, [cur]);
+    const hi = (id: string) => (cur === id ? "ring-4 ring-sky-300" : "");
+    const colourHi = (i: number, ci: number) => (cur === `c${i}-${ci}` ? "0 0 0 3px #7dd3fc" : undefined);
+
     return (
         <div className="fixed inset-0 z-50 overflow-auto bg-[#0d1b26] text-white flex items-start justify-center p-6">
             <div className="w-full max-w-5xl flex gap-6 items-start">
@@ -642,9 +760,10 @@ function SetupScreen({
                         <button
                             key={n}
                             onClick={() => setCount(n)}
-                            className={`px-4 py-2 rounded-lg font-bold ${count === n ? "bg-yellow-400 text-black" : "bg-white/10"}`}
+                            className={`px-4 py-2 rounded-lg font-bold ${count === n ? "bg-yellow-400 text-black" : "bg-white/10"} ${hi(`n${n}`)}`}
                         >
                             {n}
+                            <Key k={String(n)} />
                         </button>
                     ))}
                 </div>
@@ -671,22 +790,20 @@ function SetupScreen({
                                             key={c.hex}
                                             title={c.name}
                                             onClick={() => {
-                                                const next = colors.slice();
-                                                if (takenBy >= 0 && takenBy !== i) next[takenBy] = colors[i];
-                                                next[i] = ci;
-                                                setColors(next);
-                                                const n = names.slice();
-                                                if (n[i] === PIECE_COLORS[colors[i]].name) n[i] = c.name;
-                                                setNames(n);
+                                                setActiveRow(i);
+                                                pickColour(i, ci);
                                             }}
-                                            className="w-7 h-7 rounded-full"
+                                            className="w-7 h-7 rounded-full text-[11px] font-bold text-black/70 flex items-center justify-center"
                                             style={{
                                                 background: c.hex,
                                                 outline: colors[i] === ci ? "3px solid #ffe14d" : "none",
                                                 outlineOffset: 2,
+                                                boxShadow: colourHi(i, ci),
                                                 opacity: takenBy >= 0 && takenBy !== i ? 0.35 : 1,
                                             }}
-                                        />
+                                        >
+                                            {COLOUR_KEYS[ci]}
+                                        </button>
                                     );
                                 })}
                             </div>
@@ -695,10 +812,12 @@ function SetupScreen({
                 </div>
                 <p className="text-sm opacity-70 mb-4">List players in turn order, starting with whoever rolls first.</p>
 
-                <label className="block font-semibold mb-1">Map</label>
+                <label className="block font-semibold mb-1">
+                    Map <span className="opacity-70 font-normal">(M)</span>
+                </label>
                 <div className="flex gap-3 items-center mb-6">
                     <select
-                        className="rounded-lg bg-white/10 border-0 text-white"
+                        className={`rounded-lg bg-white/10 border-0 text-white ${hi("map")}`}
                         value={choice}
                         onChange={(e) => setChoice(e.target.value)}
                     >
@@ -713,9 +832,16 @@ function SetupScreen({
                 </div>
 
                 <label className="flex items-start gap-3 mb-6 cursor-pointer">
-                    <input type="checkbox" checked={fog} onChange={(e) => setFog(e.target.checked)} className="mt-1 w-5 h-5" />
+                    <input
+                        type="checkbox"
+                        checked={fog}
+                        onChange={(e) => setFog(e.target.checked)}
+                        className={`mt-1 w-5 h-5 rounded ${hi("fog")}`}
+                    />
                     <span>
-                        <span className="font-semibold">Fog of war</span>
+                        <span className="font-semibold">
+                            Fog of war <span className="opacity-70 font-normal">(Y)</span>
+                        </span>
                         <span className="block text-sm opacity-70">
                             About a third of the hexes start hidden. Press V and a letter to reveal one when someone
                             builds next to it. Hidden hexes do not produce.
@@ -724,16 +850,16 @@ function SetupScreen({
                 </label>
 
                 <div className="flex gap-3">
-                    <button onClick={start} className="px-5 py-3 rounded-xl bg-yellow-400 text-black font-bold">
-                        Start
+                    <button onClick={start} className={`px-5 py-3 rounded-xl bg-yellow-400 text-black font-bold ${hi("start")}`}>
+                        Start<Key k="S" />
                     </button>
                     {onCancel && (
-                        <button onClick={onCancel} className="px-5 py-3 rounded-xl bg-white/10 font-semibold">
-                            Back to current game
+                        <button onClick={onCancel} className={`px-5 py-3 rounded-xl bg-white/10 font-semibold ${hi("back")}`}>
+                            Back to current game<Key k="D" />
                         </button>
                     )}
-                    <button onClick={onMenu} className="px-5 py-3 rounded-xl bg-white/10 font-semibold">
-                        Main menu
+                    <button onClick={onMenu} className={`px-5 py-3 rounded-xl bg-white/10 font-semibold ${hi("menu")}`}>
+                        Main menu<Key k="Q" />
                     </button>
                 </div>
                 <p className="text-xs opacity-50 mt-6">
@@ -774,8 +900,8 @@ function SetupScreen({
                 </svg>
                 <div className="flex items-center gap-3 mt-2 text-sm opacity-70">
                     <span>Sample deal: the real board is dealt on Start.</span>
-                    <button onClick={() => setReshuffle((n) => n + 1)} className="px-3 py-1 rounded-lg bg-white/10">
-                        Shuffle
+                    <button onClick={() => setReshuffle((n) => n + 1)} className={`px-3 py-1 rounded-lg bg-white/10 ${hi("shuffle")}`}>
+                        Shuffle<Key k="Z" />
                     </button>
                 </div>
             </div>
@@ -876,7 +1002,7 @@ const KEY_HELP: [string, string][] = [
     ["M", "Change map: cycles the premade maps, then your custom map"],
     ["C", "Load a custom map file (JSON); it is played straight away"],
     ["P", "Players: 3 → 4 → 5 → 6 (5-6 switches to the big board)"],
-    ["G", "Game setup: player names and colours (needs a mouse)"],
+    ["G", "Game setup: players, colours, map; keys shown on the screen"],
     ["T", "Track pieces with a mouse (optional)"],
     ["L", "Game log"],
     ["F", "Full screen"],
@@ -884,6 +1010,9 @@ const KEY_HELP: [string, string][] = [
     ["O", "Rotate the board"],
     ["H", "Hide dice and messages"],
     ["?", "Show or hide this help"],
+    ["Menus", "Up/Down + Enter, or press the key in brackets on a button (e.g. E = New game). Esc: continue game"],
+    ["I (main menu)", "Exit: closes the window (Alt+F4 if the browser keeps it open)"],
+    ["Setup", "3-6 players, R B W O G N pick a colour for the highlighted row, M map, Y fog, Z shuffle, S start"],
 ];
 
 const ROBBER_LETTERS: [string, string][] = [
@@ -910,8 +1039,8 @@ function KeyHelp() {
                 </div>
                 <h3 className="text-xl font-bold mt-4 mb-1">Robber codes</h3>
                 <p className="opacity-90">
-                    After a 7 (or R), move the robber on the table, then type its hex as letter + number, for
-                    example <b>W6</b> for grain 6 or <b>O10</b> for ore 10. <b>D</b> is the desert. If two hexes
+                    After a 7 (or R), move the robber on the table, then type its hex as number + letter, for
+                    example <b>6W</b> for grain 6 or <b>10O</b> for ore 10. <b>D</b> is the desert. If two hexes
                     match, both flash with a number: press it to pick.
                 </p>
                 <p className="mt-1 opacity-80">
@@ -939,7 +1068,7 @@ function RobberPanel({
             <div className="text-2xl font-black text-red-300">{pending ? "Robber: where did it go?" : "Move the robber"}</div>
             <div className="text-lg opacity-90">Move it on the table, then type its hex.</div>
             <div className="my-2 text-6xl font-black tracking-widest font-mono min-h-[1.2em]">
-                {code ? code.toUpperCase() : <span className="opacity-30">W6</span>}
+                {code ? code.toUpperCase() : <span className="opacity-30">6W</span>}
             </div>
             {candidates.length > 1 ? (
                 <div className="text-xl font-bold text-cyan-300">
@@ -1071,7 +1200,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [shownRollId, setShownRollId] = useState<number | null>(null);
     const [dimOthers, setDimOthers] = useState(false);
     const [sevenBanner, setSevenBanner] = useState(false);
-    // Robber code being typed (e.g. "W6") and, if it matched several hexes, the ones to pick from.
+    // Robber code being typed (e.g. "6W") and, if it matched several hexes, the ones to pick from.
     const [code, setCode] = useState("");
     const [candidates, setCandidates] = useState<number[]>([]);
     const [notice, setNotice] = useState<string | null>(null);
@@ -1238,7 +1367,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         const s = stateRef.current;
         if (!s || bigDice) return;
         if (s.robberPending) {
-            say("Place the robber first: type its hex, like W6.");
+            say("Place the robber first: type its hex, like 6W.");
             return;
         }
         const d = rollDice();
@@ -1250,7 +1379,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             const s = stateRef.current;
             if (!s) return;
             if (s.robberPending) {
-                say("Place the robber first: type its hex, like W6.");
+                say("Place the robber first: type its hex, like 6W.");
                 return;
             }
             setState(applyRoll(s, total, null));
@@ -1321,9 +1450,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (r.status === "empty" || r.status === "partial") {
                 setCode(next);
                 setCandidates([]);
+                if (r.status === "partial" && !r.terrain && /^\d+$/.test(next)) say("Now the resource letter, e.g. 6W");
             } else if (r.status === "none") {
                 setCode("");
                 setCandidates([]);
+                if (!r.terrain && r.number !== null) return say("Numbers run 2 to 12");
                 const name = r.terrain ? (r.terrain === "desert" ? "Desert" : RESOURCE_LABEL[r.terrain]) : null;
                 say(
                     !name
@@ -1458,7 +1589,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             // Robber mode first: letters are resource codes there (O is ore, L lumber...).
             if (!projector && robberActive && !e.ctrlKey && !e.metaKey) {
                 if (/^[a-zA-Z]$/.test(k) && terrainForKey(k)) {
-                    return robberCode(k);
+                    // Number first: a letter completes a typed number (6 then W = 6W); otherwise it starts a code.
+                    return robberCode(/^\d+$/.test(code) ? code + k : k);
+                }
+                if (/^[a-zA-Z]$/.test(k) && !"URFH".includes(k.toUpperCase())) {
+                    // Unbound letter: swallow it rather than let it fire a global shortcut.
+                    return say("Use W L B S O D");
                 }
                 if (/^[0-9]$/.test(k)) {
                     if (candidates.length > 1) {
@@ -1467,7 +1603,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         else say(`Press ${candidates.map((_, j) => j + 1).join(" or ")}.`);
                         return;
                     }
-                    if (!code) return say("Type the resource letter first, then the number, like W6.");
+                    // A letter typed first (W then 6): the number has to come first, so clear it and say so.
+                    if (/^[a-zA-Z]$/.test(code)) {
+                        setCode("");
+                        return say("Number first: type 6W");
+                    }
                     return robberCode(code + k);
                 }
                 if (k === "Backspace") {
@@ -1487,7 +1627,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 }
                 if (k === " " || k === "Enter") {
                     e.preventDefault();
-                    return say("Type the robber's hex first, like W6.");
+                    return say("Type the robber's hex first, like 6W.");
                 }
             }
 
@@ -1937,7 +2077,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         <div className="text-7xl font-black">7: ROBBER!</div>
                         <div className="text-3xl font-bold mt-2">Anyone with more than 7 cards discards half.</div>
                         <div className="text-2xl mt-2">
-                            {projector ? "Move the robber." : "Move the robber, then type its hex, like W6."}
+                            {projector ? "Move the robber." : "Move the robber, then type its hex, like 6W."}
                         </div>
                     </div>
                 </div>
