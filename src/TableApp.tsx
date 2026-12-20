@@ -61,10 +61,55 @@ const SFX_GAIN = 0.35;
 /** Extra loudness for the dice roll on top of SFX_GAIN (1 = no extra change). */
 const DICE_GAIN = 1;
 
-/** Dice tumble in the middle of the screen for this long... */
-const ROLL_ANIM_MS = 1100;
+/** The dice roll across the map for this long (start in the middle, random waypoints, spinning)... */
+const ROLL_ANIM_MS = 1600;
 /** ...then show the result there for this long before moving to the corner. */
 const ROLL_SETTLE_MS = 1300;
+/** ...then fly back to the top-left corner for this long (the corner shows the dice again after this). */
+const ROLL_RETURN_MS = 700;
+/** The robber figure slides from one hex's number token to the next in this long. */
+const ROBBER_SLIDE_MS = 600;
+
+/** One software roll on screen: its faces, whether they have settled, and its random travel path. */
+type BigDice = {
+    faces: [number, number];
+    settled: boolean;
+    /** CSS keyframes name for this roll's flight (unique per roll, so a new roll starts its own animation). */
+    key: string;
+    /** Waypoints the dice pass through while rolling, as vw/vh offsets from the middle of the screen. */
+    path: [number, number][];
+};
+
+/** Random path for a new roll: three or four waypoints across the board area. */
+function newRoll(): Pick<BigDice, "key" | "path"> {
+    const n = 3 + Math.floor(Math.random() * 2);
+    const path = Array.from({ length: n }, () => [(Math.random() * 2 - 1) * 34, (Math.random() * 2 - 1) * 26] as [number, number]);
+    return { key: "tmRoll" + Math.random().toString(36).slice(2, 9), path };
+}
+
+/**
+ * Keyframes for one roll, all in one animation on a wrapper (transform only):
+ * middle -> waypoints -> middle (rolling), middle (settled, held), then the top-left corner (returned).
+ * The corner end matches the old corner spot: 16px from the top and left (top-4 left-4).
+ */
+function rollKeyframes(d: BigDice): string {
+    const total = ROLL_ANIM_MS + ROLL_SETTLE_MS + ROLL_RETURN_MS;
+    const rollEnd = (ROLL_ANIM_MS / total) * 100;
+    const settleEnd = ((ROLL_ANIM_MS + ROLL_SETTLE_MS) / total) * 100;
+    const middle = "translate(-50%,-50%)";
+    const n = d.path.length;
+    const stops = d.path.map(([x, y], i) => {
+        const pct = (rollEnd * (i + 1)) / (n + 1);
+        return `${pct.toFixed(2)}% { transform: translate(calc(-50% + ${x.toFixed(1)}vw), calc(-50% + ${y.toFixed(1)}vh)); animation-timing-function: ease-in-out; }`;
+    });
+    return `@keyframes ${d.key} {
+        0% { transform: ${middle}; animation-timing-function: ease-in-out; }
+        ${stops.join("\n        ")}
+        ${rollEnd.toFixed(2)}% { transform: ${middle}; animation-timing-function: ease-out; }
+        ${settleEnd.toFixed(2)}% { transform: ${middle}; animation-timing-function: ease-in-out; }
+        100% { transform: translate(calc(16px - 50vw), calc(16px - 50vh)); }
+    }`;
+}
 const SEVEN_BANNER_MS = 5000;
 const NOTICE_MS = 3500;
 const CONFIRM_MS = 4000;
@@ -280,6 +325,7 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
 
     // The hex under the robber never lights up: it produces nothing until the robber moves.
     const lit = new Set((highlight?.hexes || []).filter((id) => id !== state.robber));
+    const robberHex = board.hexes.find((h) => h.id === state.robber) ?? null;
     const blocked = highlight && highlight.blocked === state.robber ? state.robber : null;
     const hexClickable = mode === "robber" || state.robberPending;
 
@@ -406,17 +452,6 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                     ))}
                                 </g>
                             )}
-                            {state.robber === h.id && (
-                                // Robber marker: a ring round the token and a robber figure, readable from across the table.
-                                <g pointerEvents="none">
-                                    <circle cx={h.x} cy={h.y + 18} r={HEX_SIZE * 0.4} fill="none" stroke="#ff4040" strokeWidth="7" />
-                                    <g transform={`translate(${h.x - 50},${h.y - 34}) scale(1.25)`}>
-                                        <ellipse cx="0" cy="36" rx="17" ry="6" fill="#000" opacity="0.45" />
-                                        <path d="M-13 34 Q-15 6 -7 -2 Q0 -6 7 -2 Q15 6 13 34 Z" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
-                                        <circle cx="0" cy="-10" r="10" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
-                                    </g>
-                                </g>
-                            )}
                             {h.id === blocked && (
                                 <text x={h.x} y={h.y - 40} textAnchor="middle" fontSize="26" fontWeight="800" fill="#ff5252" stroke="#000" strokeWidth="1">
                                     BLOCKED
@@ -433,6 +468,26 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                         </g>
                     );
                 })}
+
+                {robberHex && (
+                    // Robber marker: one element for the whole game, so when the robber moves the CSS transform
+                    // on it transitions from the old hex's token to the new one (instead of unmounting and remounting).
+                    // Origin = the centre of the hex's number token, which is where the ring and figure sit.
+                    <g
+                        pointerEvents="none"
+                        style={{
+                            transform: `translate(${robberHex.x}px, ${robberHex.y + 18}px)`,
+                            transition: `transform ${ROBBER_SLIDE_MS}ms ease-in-out`,
+                        }}
+                    >
+                        <circle cx="0" cy="0" r={HEX_SIZE * 0.4} fill="none" stroke="#ff4040" strokeWidth="7" />
+                        <g transform="translate(0,-14) scale(1.25)">
+                            <ellipse cx="0" cy="36" rx="17" ry="6" fill="#000" opacity="0.45" />
+                            <path d="M-13 34 Q-15 6 -7 -2 Q0 -6 7 -2 Q15 6 13 34 Z" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
+                            <circle cx="0" cy="-10" r="10" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
+                        </g>
+                    </g>
+                )}
 
                 {Object.entries(state.buildings).map(([k, b]) => {
                     const v = board.vertices[k];
@@ -1195,8 +1250,9 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [confirmNew, setConfirmNew] = useState(false);
     const [typed, setTyped] = useState("");
     const [active, setActive] = useState(true);
-    // Big tumbling dice in the middle of the screen; `settled` once they show the result.
-    const [bigDice, setBigDice] = useState<{ faces: [number, number]; settled: boolean } | null>(null);
+    // Big rolling dice: they travel across the map, settle in the middle, then fly to the corner.
+    // `path` is the random waypoints (vw/vh from the middle) and `anim` the CSS keyframes name for this roll.
+    const [bigDice, setBigDice] = useState<BigDice | null>(null);
     const [shownRollId, setShownRollId] = useState<number | null>(null);
     const [dimOthers, setDimOthers] = useState(false);
     const [sevenBanner, setSevenBanner] = useState(false);
@@ -1304,19 +1360,20 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             return;
         }
         let frame = 0;
-        setBigDice({ faces: [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)], settled: false });
+        const roll = newRoll();
+        setBigDice({ faces: [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)], settled: false, ...roll });
         const spin = window.setInterval(() => {
             frame++;
-            setBigDice({ faces: [1 + ((frame * 7 + 2) % 6), 1 + ((frame * 5 + 3) % 6)], settled: false });
+            setBigDice((d) => (d ? { ...d, faces: [1 + ((frame * 7 + 2) % 6), 1 + ((frame * 5 + 3) % 6)] } : d));
         }, 85);
         playSound(sounds.dice, DICE_GAIN);
         const timers = [
             window.setTimeout(() => {
                 window.clearInterval(spin);
-                setBigDice({ faces: final, settled: true });
+                setBigDice((d) => (d ? { ...d, faces: final, settled: true } : d));
                 reveal();
             }, ROLL_ANIM_MS),
-            window.setTimeout(() => setBigDice(null), ROLL_ANIM_MS + ROLL_SETTLE_MS),
+            window.setTimeout(() => setBigDice(null), ROLL_ANIM_MS + ROLL_SETTLE_MS + ROLL_RETURN_MS),
         ];
         return () => {
             window.clearInterval(spin);
@@ -1843,22 +1900,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 .tm-pulse { animation: tmPulse 0.9s ease-in-out infinite; will-change: opacity; }
                 @keyframes tmFlash { 0%,100% { opacity: 1 } 50% { opacity: .2 } }
                 .tm-flash { animation: tmFlash 0.6s ease-in-out infinite; will-change: opacity; }
-                @keyframes tmTumbleA {
-                    0% { transform: translate(-90px,-50px) rotate(0deg) }
-                    35% { transform: translate(-30px,12px) rotate(300deg) }
-                    55% { transform: translate(-14px,-12px) rotate(470deg) }
-                    75% { transform: translate(-4px,4px) rotate(610deg) }
-                    100% { transform: translate(0,0) rotate(720deg) }
-                }
-                @keyframes tmTumbleB {
-                    0% { transform: translate(90px,60px) rotate(0deg) }
-                    35% { transform: translate(28px,-16px) rotate(-280deg) }
-                    55% { transform: translate(10px,10px) rotate(-450deg) }
-                    75% { transform: translate(3px,-3px) rotate(-600deg) }
-                    100% { transform: translate(0,0) rotate(-720deg) }
-                }
-                .tm-tumble-a { animation: tmTumbleA ${ROLL_ANIM_MS}ms cubic-bezier(.2,.7,.3,1) both; }
-                .tm-tumble-b { animation: tmTumbleB ${ROLL_ANIM_MS}ms cubic-bezier(.2,.7,.3,1) both; }
+                /* Each die spins on its own while the pair rolls across the map (transform only, no filters). */
+                @keyframes tmSpinA { 0% { transform: rotate(0deg) } 100% { transform: rotate(900deg) } }
+                @keyframes tmSpinB { 0% { transform: rotate(0deg) } 100% { transform: rotate(-900deg) } }
+                .tm-spin-a { animation: tmSpinA ${ROLL_ANIM_MS}ms linear both; }
+                .tm-spin-b { animation: tmSpinB ${ROLL_ANIM_MS}ms linear both; }
+                ${bigDice ? rollKeyframes(bigDice) : ""}
                 @keyframes tmSeven { 0%,100% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.95) } 50% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.15) } }
                 .tm-seven { animation: tmSeven 0.7s ease-in-out infinite; }
             `}</style>
@@ -2051,14 +2098,21 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </>
             )}
 
-            {/* Tumbling dice in the top left corner, small */}
-            {bigDice && (
-                <div className="absolute top-4 left-4 pointer-events-none z-30">
+            {/* Rolling dice: travel across the map, settle in the middle, then fly back to the top-left corner. H hides them. */}
+            {bigDice && view.hud && (
+                <div
+                    key={bigDice.key}
+                    className="absolute left-1/2 top-1/2 pointer-events-none z-30"
+                    style={{
+                        animation: `${bigDice.key} ${ROLL_ANIM_MS + ROLL_SETTLE_MS + ROLL_RETURN_MS}ms linear both`,
+                        willChange: "transform",
+                    }}
+                >
                     <div className="flex items-center gap-3 rounded-2xl bg-black/55 px-3 py-2">
-                        <div className={bigDice.settled ? "" : "tm-tumble-a"}>
+                        <div className={bigDice.settled ? "" : "tm-spin-a"}>
                             <DieFace value={bigDice.faces[0]} size={52} />
                         </div>
-                        <div className={bigDice.settled ? "" : "tm-tumble-b"}>
+                        <div className={bigDice.settled ? "" : "tm-spin-b"}>
                             <DieFace value={bigDice.faces[1]} size={52} />
                         </div>
                         {bigDice.settled && (
@@ -2071,7 +2125,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             )}
 
             {/* Seven: big warning */}
-            {sevenBanner && shown?.total === 7 && !bigDice && !code && (
+            {view.hud && sevenBanner && shown?.total === 7 && !bigDice && !code && (
                 <div className="absolute inset-x-0 top-1/3 flex justify-center pointer-events-none z-30">
                     <div className="rounded-3xl bg-red-700/95 border-4 border-white px-10 py-6 text-center shadow-2xl max-w-3xl">
                         <div className="text-7xl font-black">7: ROBBER!</div>
