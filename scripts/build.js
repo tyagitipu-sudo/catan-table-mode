@@ -5,6 +5,8 @@
 // robber sounds and the Tailwind CSS are all inlined.
 //
 //   npm run build        -> dist/catan-table.html
+//                           and keyboard-table/catan-table.html (same file,
+//                           in the ready-to-use folder for a Raspberry Pi)
 //
 // The Raspberry Pi installer (pi/install-kiosk.sh) downloads the committed
 // copy of that file, so re-run this and commit after changing table mode.
@@ -17,6 +19,7 @@ const esbuild = require("esbuild");
 const root = path.resolve(__dirname, "..");
 const outDir = path.join(root, "dist");
 const outFile = path.join(outDir, "catan-table.html");
+const readyFile = path.join(root, "keyboard-table", "catan-table.html");
 
 async function main() {
     const js = await esbuild.build({
@@ -66,6 +69,10 @@ html,body{margin:0;background:#000;font-family:"Noto Sans","Segoe UI",system-ui,
 `;
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(outFile, html);
+    fs.mkdirSync(path.dirname(readyFile), { recursive: true });
+    fs.writeFileSync(readyFile, html);
+    // The folder must work on its own once copied to a Pi or USB stick.
+    fs.copyFileSync(path.join(root, "pi", "install-kiosk.sh"), path.join(path.dirname(readyFile), "install-kiosk.sh"));
     console.log(`wrote ${path.relative(process.cwd(), outFile)} (${Math.round(html.length / 1024)} KB)`);
 }
 

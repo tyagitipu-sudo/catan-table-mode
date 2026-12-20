@@ -1,7 +1,7 @@
 // Table mode: a projector board for in-person games.
 //
 // Everything in this file is pure (no DOM, no React) so it can be tested with
-// `npm test`. The page in pages/table.tsx renders this state and stores it in
+// `npm test`. src/TableApp.tsx renders this state and stores it in
 // localStorage so a second "projector" window can mirror it.
 
 export type Resource = "wood" | "brick" | "wool" | "wheat" | "ore";
@@ -179,28 +179,6 @@ function shuffle<T>(items: T[], rng: Rng): T[] {
         [out[i], out[j]] = [out[j], out[i]];
     }
     return out;
-}
-
-/**
- * The four corners the camera calibration pattern marks in colour, so a camera
- * can tell which way the board faces. Same rule as vision/catan_vision.py.
- */
-export const ANCHOR_COLORS = ["#ff0000", "#00ff00", "#0040ff", "#ff00ff"] as const;
-
-export function calibrationAnchors(vertices: Record<string, Point>): string[] {
-    const keys = Object.keys(vertices);
-    const pick = (score: (p: Point) => [number, number]) =>
-        keys.reduce((best, k) => {
-            const a = score(vertices[k]);
-            const b = score(vertices[best]);
-            return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) ? k : best;
-        });
-    return [
-        pick((p) => [p.y, p.x]), // top, then leftmost
-        pick((p) => [-p.x, p.y]), // right, then topmost
-        pick((p) => [-p.y, -p.x]), // bottom, then rightmost
-        pick((p) => [p.x, -p.y]), // left, then bottommost
-    ];
 }
 
 export function pointKey(p: Point): string {
@@ -527,6 +505,97 @@ export function totals(state: TableState): PlayerTotals[] {
         }
     }
     return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyboard setup                                                      */
+/* ------------------------------------------------------------------ */
+
+export function defaultPlayers(count: number): TablePlayer[] {
+    return PIECE_COLORS.slice(0, Math.max(3, Math.min(6, count))).map((c) => ({ name: c.name, color: c.hex }));
+}
+
+/**
+ * Changes the number of players, keeping the existing players (names and
+ * colours) and adding unused piece colours. The board follows the count:
+ * standard for 3-4, the 30-hex board for 5-6. A new board is dealt only when
+ * the size changes.
+ */
+export function withPlayerCount(state: TableState, count: number, rng: Rng = Math.random): TableState {
+    count = Math.max(3, Math.min(6, count));
+    const players = state.players.slice(0, count);
+    for (const c of PIECE_COLORS) {
+        if (players.length >= count) break;
+        if (!players.some((p) => p.color === c.hex)) players.push({ name: c.name, color: c.hex });
+    }
+    const size = boardSizeForPlayers(count);
+    if (size !== state.board.size) {
+        return { ...newGame(players, size, rng), nextRoller: 0 };
+    }
+    return { ...state, players, nextRoller: state.nextRoller % count };
+}
+
+/* ------------------------------------------------------------------ */
+/* Robber codes: resource letter + number, e.g. W6 = wheat six          */
+/* ------------------------------------------------------------------ */
+
+/** Letter typed for each terrain. W is wheat, so wool is S (sheep) and wood is L (lumber). */
+export const TERRAIN_KEY: Record<Terrain, string> = {
+    wheat: "W",
+    wood: "L",
+    brick: "B",
+    wool: "S",
+    ore: "O",
+    desert: "D",
+};
+
+/** Extra letters accepted: G for grain, T for timber. */
+const KEY_ALIASES: Record<string, Terrain> = { G: "wheat", T: "wood" };
+
+export function terrainForKey(key: string): Terrain | null {
+    const k = key.toUpperCase();
+    if (KEY_ALIASES[k]) return KEY_ALIASES[k];
+    const hit = (Object.keys(TERRAIN_KEY) as Terrain[]).find((t) => TERRAIN_KEY[t] === k);
+    return hit || null;
+}
+
+export type RobberCodeResult =
+    | { status: "empty" }
+    /** More keys needed, e.g. "W" or "W1". */
+    | { status: "partial"; terrain: Terrain }
+    /** No such hex (wrong letter, or that resource has no such number). */
+    | { status: "none"; terrain: Terrain | null; number: number | null }
+    /** One or more hexes match; more than one means a second key picks. */
+    | { status: "match"; hexes: number[] };
+
+/**
+ * Reads a robber code such as "W6", "o10" or "D". The hex the robber is on
+ * now is left out, since the robber has to move. Numbers 10-12 need both
+ * digits; "1" alone waits for the second.
+ */
+export function matchRobberCode(board: Board, code: string, robber: number): RobberCodeResult {
+    const c = code.trim().toUpperCase();
+    if (!c) return { status: "empty" };
+    const terrain = terrainForKey(c[0]);
+    if (!terrain) return { status: "none", terrain: null, number: null };
+    const rest = c.slice(1);
+    const pick = (fn: (h: Hex) => boolean) =>
+        board.hexes.filter((h) => h.terrain === terrain && h.id !== robber && fn(h)).map((h) => h.id);
+    if (terrain === "desert") {
+        const hexes = pick(() => true);
+        return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: null };
+    }
+    if (!rest || rest === "1") return { status: "partial", terrain };
+    if (!/^\d{1,2}$/.test(rest)) return { status: "none", terrain, number: null };
+    const n = Number(rest);
+    const hexes = pick((h) => h.number === n);
+    return hexes.length ? { status: "match", hexes } : { status: "none", terrain, number: n };
+}
+
+/** Short name of a hex for the screen, e.g. "Grain 6". */
+export function hexLabel(h: Hex): string {
+    const name = h.terrain === "desert" ? "Desert" : RESOURCE_LABEL[h.terrain];
+    return h.number === null ? name : `${name} ${h.number}`;
 }
 
 export function isTableState(v: unknown): v is TableState {

@@ -8,8 +8,6 @@ import tileWheat from "../assets/tiles/tile-wheat.png";
 import tileOre from "../assets/tiles/tile-ore.png";
 
 import {
-    ANCHOR_COLORS,
-    calibrationAnchors,
     HEX_SIZE,
     HEX_WIDTH,
     PIECE_COLORS,
@@ -20,8 +18,14 @@ import {
     applyRoll,
     boardSizeForPlayers,
     cycleBuilding,
+    defaultPlayers,
     gameStarted,
     hexCorners,
+    hexLabel,
+    matchRobberCode,
+    TERRAIN_KEY,
+    terrainForKey,
+    withPlayerCount,
     isTableState,
     lastRoll,
     logSpend,
@@ -43,8 +47,15 @@ import {
 
 const STATE_KEY = "catan-table.state.v1";
 const VIEW_KEY = "catan-table.view.v1";
-const HIGHLIGHT_MS = 12000;
-const ROLL_ANIM_MS = 700;
+/** How long the producing hexes pulse and the rest stay dimmed after a roll. */
+const HIGHLIGHT_MS = 8000;
+/** Dice tumble in the middle of the screen for this long... */
+const ROLL_ANIM_MS = 1100;
+/** ...then show the result there for this long before moving to the corner. */
+const ROLL_SETTLE_MS = 1300;
+const SEVEN_BANNER_MS = 5000;
+const NOTICE_MS = 3500;
+const CONFIRM_MS = 4000;
 const IDLE_HIDE_MS = 3000;
 
 const TILE_IMG: Record<Terrain, string> = {
@@ -180,12 +191,13 @@ interface BoardProps {
     dimOthers: boolean;
     mode: Mode;
     showCorners: boolean;
-    calibrate: boolean;
+    /** Hexes flashing because a robber code matched more than one. */
+    candidates: number[];
     onHex: (id: number) => void;
     onVertex: (key: string) => void;
 }
 
-const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mode, showCorners, calibrate, onHex, onVertex }: BoardProps) {
+const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mode, showCorners, candidates, onHex, onVertex }: BoardProps) {
     const { board } = state;
 
     const box = useMemo(() => {
@@ -197,8 +209,9 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
         return { half, w: half * 2, h: half * 2 };
     }, [board]);
 
-    const lit = new Set(highlight?.hexes || []);
-    const blocked = highlight?.blocked ?? null;
+    // The hex under the robber never lights up: it produces nothing until the robber moves.
+    const lit = new Set((highlight?.hexes || []).filter((id) => id !== state.robber));
+    const blocked = highlight && highlight.blocked === state.robber ? state.robber : null;
     const hexClickable = mode === "robber" || state.robberPending;
 
     return (
@@ -258,21 +271,35 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                 style={{ opacity: dim ? 0.6 : 0, transition: "opacity 400ms" }}
                             />
                             <polygon points={polyPoints(hexCorners(h))} fill="none" stroke="#2b2216" strokeWidth="3" />
+                            {state.robber === h.id && (
+                                // Robber hex: shaded so it reads as "not producing".
+                                <polygon points={polyPoints(hexCorners(h))} fill="#000" opacity="0.5" />
+                            )}
                             {isLit && (
                                 // Plain strokes instead of a blur filter: cheap enough for a Raspberry Pi.
-                                <g className={h.id === blocked ? "" : "tm-pulse"}>
+                                <g className={dimOthers ? "tm-pulse" : ""}>
                                     <polygon
                                         points={polyPoints(hexCorners(h, HEX_SIZE * 0.92))}
                                         fill="none"
-                                        stroke={h.id === blocked ? "#ff3b3b" : "#ffe14d"}
+                                        stroke="#ffe14d"
                                         strokeOpacity="0.35"
                                         strokeWidth="22"
                                     />
                                     <polygon
                                         points={polyPoints(hexCorners(h, HEX_SIZE * 0.92))}
                                         fill="none"
-                                        stroke={h.id === blocked ? "#ff3b3b" : "#ffe14d"}
+                                        stroke="#ffe14d"
                                         strokeWidth="9"
+                                    />
+                                </g>
+                            )}
+                            {candidates.includes(h.id) && (
+                                <g className="tm-flash" pointerEvents="none">
+                                    <polygon
+                                        points={polyPoints(hexCorners(h, HEX_SIZE * 0.9))}
+                                        fill="rgba(80,220,255,0.18)"
+                                        stroke="#50dcff"
+                                        strokeWidth="12"
                                     />
                                 </g>
                             )}
@@ -300,16 +327,28 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                 </g>
                             )}
                             {state.robber === h.id && (
-                                <g transform={`translate(${h.x - 46},${h.y - 30})`} pointerEvents="none">
-                                    <ellipse cx="0" cy="36" rx="17" ry="6" fill="#000" opacity="0.35" />
-                                    <path d="M-13 34 Q-15 6 -7 -2 Q0 -6 7 -2 Q15 6 13 34 Z" fill="#2d2d33" stroke="#0d0d10" strokeWidth="2" />
-                                    <circle cx="0" cy="-10" r="10" fill="#2d2d33" stroke="#0d0d10" strokeWidth="2" />
+                                // Robber marker: a ring round the token and a robber figure, readable from across the table.
+                                <g pointerEvents="none">
+                                    <circle cx={h.x} cy={h.y + 18} r={HEX_SIZE * 0.4} fill="none" stroke="#ff4040" strokeWidth="7" />
+                                    <g transform={`translate(${h.x - 50},${h.y - 34}) scale(1.25)`}>
+                                        <ellipse cx="0" cy="36" rx="17" ry="6" fill="#000" opacity="0.45" />
+                                        <path d="M-13 34 Q-15 6 -7 -2 Q0 -6 7 -2 Q15 6 13 34 Z" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
+                                        <circle cx="0" cy="-10" r="10" fill="#2d2d33" stroke="#e8e8e8" strokeWidth="2.5" />
+                                    </g>
                                 </g>
                             )}
                             {h.id === blocked && (
-                                <text x={h.x} y={h.y - 38} textAnchor="middle" fontSize="26" fontWeight="800" fill="#ff5252">
+                                <text x={h.x} y={h.y - 40} textAnchor="middle" fontSize="26" fontWeight="800" fill="#ff5252" stroke="#000" strokeWidth="1">
                                     BLOCKED
                                 </text>
+                            )}
+                            {candidates.includes(h.id) && (
+                                <g transform={`translate(${h.x + 44},${h.y - 44})`} pointerEvents="none">
+                                    <circle r="30" fill="#50dcff" stroke="#00303d" strokeWidth="4" />
+                                    <text y="13" textAnchor="middle" fontSize="38" fontWeight="900" fill="#00222c">
+                                        {candidates.indexOf(h.id) + 1}
+                                    </text>
+                                </g>
                             )}
                         </g>
                     );
@@ -346,23 +385,6 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                         />
                     ))}
 
-                {calibrate && (
-                    <g pointerEvents="none">
-                        <rect x={-5000} y={-5000} width={10000} height={10000} fill="#000" />
-                        {Object.entries(board.vertices).map(([k, v]) => (
-                            <circle key={`c${k}`} cx={v.x} cy={v.y} r={12} fill="#fff" />
-                        ))}
-                        {calibrationAnchors(board.vertices).map((k, i) => (
-                            <circle
-                                key={`a${k}`}
-                                cx={board.vertices[k].x}
-                                cy={board.vertices[k].y}
-                                r={28}
-                                fill={ANCHOR_COLORS[i]}
-                            />
-                        ))}
-                    </g>
-                )}
             </g>
         </svg>
     );
@@ -567,6 +589,103 @@ function LogPanel({
 }
 
 /* ------------------------------------------------------------------ */
+/* Keyboard help and robber prompt                                     */
+/* ------------------------------------------------------------------ */
+
+const KEY_HELP: [string, string][] = [
+    ["Space", "Roll the dice"],
+    ["2-12 then Enter", "Record a real dice roll instead"],
+    ["U or Ctrl+Z", "Undo the last roll"],
+    ["← →", "Change whose roll is next"],
+    ["R", "Move the robber (Knight card); a 7 does this on its own"],
+    ["N", "Shuffle: deal a new board"],
+    ["M", "Change map: standard (19 hexes) or 5-6 player (30 hexes)"],
+    ["P", "Players: 3 → 4 → 5 → 6 (5-6 switches to the big board)"],
+    ["G", "Game setup: player names and colours (needs a mouse)"],
+    ["T", "Track pieces with a mouse (optional)"],
+    ["L", "Game log"],
+    ["F", "Full screen"],
+    ["[  ]", "Board smaller / bigger"],
+    ["O", "Rotate the board"],
+    ["H", "Hide dice and messages"],
+    ["?", "Show or hide this help"],
+];
+
+const ROBBER_LETTERS: [string, string][] = [
+    [TERRAIN_KEY.wheat, "Grain (wheat)"],
+    [TERRAIN_KEY.wood, "Lumber (wood)"],
+    [TERRAIN_KEY.brick, "Brick"],
+    [TERRAIN_KEY.wool, "Wool (sheep)"],
+    [TERRAIN_KEY.ore, "Ore"],
+    [TERRAIN_KEY.desert, "Desert"],
+];
+
+function KeyHelp() {
+    return (
+        <div className="absolute inset-0 z-40 bg-black/80 flex items-center justify-center pointer-events-none">
+            <div className="rounded-2xl bg-[#13283a] p-6 max-w-3xl w-full text-lg">
+                <h2 className="text-2xl font-bold mb-3">Keyboard</h2>
+                <div className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
+                    {KEY_HELP.map(([k, what]) => (
+                        <div key={k} className="contents">
+                            <span className="font-mono font-bold text-yellow-300 whitespace-nowrap">{k}</span>
+                            <span>{what}</span>
+                        </div>
+                    ))}
+                </div>
+                <h3 className="text-xl font-bold mt-4 mb-1">Robber codes</h3>
+                <p className="opacity-90">
+                    After a 7 (or R), move the robber on the table, then type its hex as letter + number, for
+                    example <b>W6</b> for grain 6 or <b>O10</b> for ore 10. <b>D</b> is the desert. If two hexes
+                    match, both flash with a number: press it to pick.
+                </p>
+                <p className="mt-1 opacity-80">
+                    {ROBBER_LETTERS.map(([k, n]) => `${k} ${n}`).join(" · ")}
+                </p>
+                <p className="mt-3 opacity-60 text-base">Any key closes this.</p>
+            </div>
+        </div>
+    );
+}
+
+function RobberPanel({
+    code,
+    candidates,
+    pending,
+    labels,
+}: {
+    code: string;
+    candidates: number[];
+    pending: boolean;
+    labels: string[];
+}) {
+    return (
+        <div className="absolute top-28 right-4 w-[380px] rounded-2xl bg-black/85 border-2 border-red-500 px-5 py-4 text-right pointer-events-none">
+            <div className="text-2xl font-black text-red-300">{pending ? "Robber: where did it go?" : "Move the robber"}</div>
+            <div className="text-lg opacity-90">Move it on the table, then type its hex.</div>
+            <div className="my-2 text-6xl font-black tracking-widest font-mono min-h-[1.2em]">
+                {code ? code.toUpperCase() : <span className="opacity-30">W6</span>}
+            </div>
+            {candidates.length > 1 ? (
+                <div className="text-xl font-bold text-cyan-300">
+                    {candidates.length} hexes match: press {candidates.map((_, i) => i + 1).join(" or ")}
+                    <div className="text-base font-normal opacity-80">{labels.join(" · ")}</div>
+                </div>
+            ) : (
+                <div className="text-base opacity-80 leading-snug">
+                    {ROBBER_LETTERS.map(([k, n]) => (
+                        <div key={k}>
+                            <b className="font-mono text-yellow-300">{k}</b> {n}
+                        </div>
+                    ))}
+                    <div className="mt-1 opacity-70">{pending ? "U undoes the 7." : "Esc cancels."}</div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/* ------------------------------------------------------------------ */
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -580,6 +699,11 @@ export interface TableAppProps {
     sounds: { dice: string; robber: string };
 }
 
+const BOARD_NAME: Record<BoardSize, string> = {
+    standard: "standard board (19 hexes)",
+    large: "5-6 player board (30 hexes)",
+};
+
 export default function TableApp({ projector, ready, projectorUrl, sounds }: TableAppProps) {
     const viewKey = `${VIEW_KEY}.${projector ? "projector" : "main"}`;
 
@@ -587,41 +711,29 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [loaded, setLoaded] = useState(false);
     const [view, setViewRaw] = useState<ViewPrefs>(DEFAULT_VIEW);
     const [mode, setMode] = useState<Mode>("play");
-    // Camera calibration pattern (C): vertex dots on black, for vision/catan_vision.py.
-    // Also on at start with ?calibrate in the URL, for setups with no keyboard.
-    const [calibrate, setCalibrate] = useState(() => new URLSearchParams(window.location.search).has("calibrate"));
-    // Plain full-screen colour set by the camera script (vision/catan_vision.py),
-    // only when the board is opened with ?remote. Used to learn piece colours.
-    const [shade, setShade] = useState<string | null>(null);
-    useEffect(() => {
-        if (!new URLSearchParams(window.location.search).has("remote")) return;
-        let alive = true;
-        const tick = async () => {
-            try {
-                const r = await fetch("http://127.0.0.1:8765/shade", { cache: "no-store" });
-                const j = await r.json();
-                if (alive) setShade(typeof j.color === "string" ? j.color : null);
-            } catch {
-                if (alive) setShade(null);
-            }
-        };
-        const id = window.setInterval(tick, 300);
-        return () => {
-            alive = false;
-            window.clearInterval(id);
-        };
-    }, []);
     const [selPlayer, setSelPlayer] = useState(0);
     const [showLog, setShowLog] = useState(false);
+    const [showHelp, setShowHelp] = useState(false);
     const [setup, setSetup] = useState(false);
     const [confirmNew, setConfirmNew] = useState(false);
     const [typed, setTyped] = useState("");
     const [active, setActive] = useState(true);
-    const [rolling, setRolling] = useState<[number, number] | null>(null);
+    // Big tumbling dice in the middle of the screen; `settled` once they show the result.
+    const [bigDice, setBigDice] = useState<{ faces: [number, number]; settled: boolean } | null>(null);
     const [shownRollId, setShownRollId] = useState<number | null>(null);
     const [dimOthers, setDimOthers] = useState(false);
+    const [sevenBanner, setSevenBanner] = useState(false);
+    // Robber code being typed (e.g. "W6") and, if it matched several hexes, the ones to pick from.
+    const [code, setCode] = useState("");
+    const [candidates, setCandidates] = useState<number[]>([]);
+    const [notice, setNotice] = useState<string | null>(null);
+    // A key that must be pressed twice to wipe a game in progress (N, M or P).
+    const [armed, setArmed] = useState<string | null>(null);
+    const [hint, setHint] = useState(true);
     const idleTimer = useRef<number | null>(null);
     const typedTimer = useRef<number | null>(null);
+    const noticeTimer = useRef<number | null>(null);
+    const armedTimer = useRef<number | null>(null);
     const stateRef = useRef<TableState | null>(null);
     stateRef.current = state;
 
@@ -650,10 +762,26 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         [viewKey],
     );
 
-    // Load saved state and keep in sync with other windows.
+    const say = useCallback((msg: string) => {
+        setNotice(msg);
+        if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+        noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    }, []);
+
+    // Load saved state and keep in sync with other windows. With no saved game
+    // the main window starts a 4-player game straight away, so a keyboard is all
+    // that's needed.
     useEffect(() => {
         if (!ready) return;
-        const s = loadState();
+        let s = loadState();
+        if (!s && !projector) {
+            s = newGame(defaultPlayers(4));
+            try {
+                localStorage.setItem(STATE_KEY, JSON.stringify(s));
+            } catch {
+                // ignore
+            }
+        }
         setStateRaw(s);
         setView(() => loadView(viewKey));
         const lr = s ? lastRoll(s) : null;
@@ -664,33 +792,58 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         };
         window.addEventListener("storage", onStorage);
         return () => window.removeEventListener("storage", onStorage);
-    }, [ready, viewKey, setView]);
+    }, [ready, viewKey, setView, projector]);
 
-    // Roll animation + highlight whenever a new roll shows up (here or from the other window).
+    useEffect(() => {
+        if (!hint) return;
+        const t = window.setTimeout(() => setHint(false), 10000);
+        return () => window.clearTimeout(t);
+    }, [hint]);
+
+    // Dice animation + highlight whenever a new roll shows up (here or from the other window).
+    // The result is already decided and saved; this is only the show.
     const latest = state ? lastRoll(state) : null;
     useEffect(() => {
         if (!loaded) return;
         if (!latest) {
             setShownRollId(null);
+            setBigDice(null);
             return;
         }
         if (latest.id === shownRollId) return;
-        let frame = 0;
-        const spin = window.setInterval(() => {
-            frame++;
-            setRolling([1 + ((frame * 7) % 6), 1 + ((frame * 5 + 3) % 6)]);
-        }, 70);
-        playSound(sounds.dice);
-        const done = window.setTimeout(() => {
-            window.clearInterval(spin);
-            setRolling(null);
+        const final = latest.dice;
+        const reveal = () => {
             setShownRollId(latest.id);
             setDimOthers(true);
-            if (latest.total === 7) playSound(sounds.robber);
-        }, ROLL_ANIM_MS);
+            if (latest.total === 7) {
+                playSound(sounds.robber);
+                setSevenBanner(true);
+            }
+        };
+        if (!final) {
+            // Real dice typed in: no animation, show the result now.
+            setBigDice(null);
+            reveal();
+            return;
+        }
+        let frame = 0;
+        setBigDice({ faces: [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)], settled: false });
+        const spin = window.setInterval(() => {
+            frame++;
+            setBigDice({ faces: [1 + ((frame * 7 + 2) % 6), 1 + ((frame * 5 + 3) % 6)], settled: false });
+        }, 85);
+        playSound(sounds.dice);
+        const timers = [
+            window.setTimeout(() => {
+                window.clearInterval(spin);
+                setBigDice({ faces: final, settled: true });
+                reveal();
+            }, ROLL_ANIM_MS),
+            window.setTimeout(() => setBigDice(null), ROLL_ANIM_MS + ROLL_SETTLE_MS),
+        ];
         return () => {
             window.clearInterval(spin);
-            window.clearTimeout(done);
+            timers.forEach((t) => window.clearTimeout(t));
         };
     }, [latest?.id, loaded]);
 
@@ -699,6 +852,21 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         const t = window.setTimeout(() => setDimOthers(false), HIGHLIGHT_MS);
         return () => window.clearTimeout(t);
     }, [dimOthers, shownRollId]);
+
+    useEffect(() => {
+        if (!sevenBanner) return;
+        const t = window.setTimeout(() => setSevenBanner(false), SEVEN_BANNER_MS);
+        return () => window.clearTimeout(t);
+    }, [sevenBanner, shownRollId]);
+
+    // Leaving robber mode (robber placed, roll undone, other window) clears the code.
+    const robberActive = !!state && (mode === "robber" || state.robberPending);
+    useEffect(() => {
+        if (!robberActive) {
+            setCode("");
+            setCandidates([]);
+        }
+    }, [robberActive]);
 
     const shown = latest && latest.id === shownRollId ? latest : null;
 
@@ -720,24 +888,36 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
     const doRoll = useCallback(() => {
         const s = stateRef.current;
-        if (!s || rolling) return;
+        if (!s || bigDice) return;
+        if (s.robberPending) {
+            say("Place the robber first: type its hex, like W6.");
+            return;
+        }
         const d = rollDice();
         setState(applyRoll(s, d[0] + d[1], d));
-    }, [rolling, setState]);
+    }, [bigDice, setState, say]);
 
     const enterRoll = useCallback(
         (total: number) => {
             const s = stateRef.current;
             if (!s) return;
+            if (s.robberPending) {
+                say("Place the robber first: type its hex, like W6.");
+                return;
+            }
             setState(applyRoll(s, total, null));
         },
-        [setState],
+        [setState, say],
     );
 
     const undo = useCallback(() => {
         const s = stateRef.current;
-        if (s) setState(undoLastRoll(s));
-    }, [setState]);
+        if (!s) return;
+        if (!lastRoll(s)) return say("Nothing to undo.");
+        setState(undoLastRoll(s));
+        setMode("play");
+        say("Last roll undone.");
+    }, [setState, say]);
 
     const toggleFullscreen = useCallback(() => {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined);
@@ -748,14 +928,26 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         window.open(projectorUrl, "catan-table-projector", "popup,width=1280,height=720");
     }, [projectorUrl]);
 
-    const onHex = useCallback(
+    const placeRobber = useCallback(
         (id: number) => {
             const s = stateRef.current;
             if (!s) return;
             setState(moveRobber(s, id));
             setMode("play");
+            setCode("");
+            setCandidates([]);
+            say(`Robber on ${hexLabel(s.board.hexes[id])}. It produces nothing until the robber moves.`);
         },
-        [setState],
+        [setState, say],
+    );
+
+    const onHex = useCallback(
+        (id: number) => {
+            const s = stateRef.current;
+            if (!s || id === s.robber) return;
+            placeRobber(id);
+        },
+        [placeRobber],
     );
 
     const onVertex = useCallback(
@@ -767,6 +959,64 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         [selPlayer, setState],
     );
 
+    /** Reads the robber code typed so far and acts on it. */
+    const robberCode = useCallback(
+        (next: string) => {
+            const s = stateRef.current;
+            if (!s) return;
+            const r = matchRobberCode(s.board, next, s.robber);
+            if (r.status === "empty" || r.status === "partial") {
+                setCode(next);
+                setCandidates([]);
+            } else if (r.status === "none") {
+                setCode("");
+                setCandidates([]);
+                const name = r.terrain ? (r.terrain === "desert" ? "Desert" : RESOURCE_LABEL[r.terrain]) : null;
+                say(
+                    !name
+                        ? `Use ${ROBBER_LETTERS.map(([k]) => k).join(" ")} for the resource, then the number.`
+                        : r.terrain === "desert"
+                          ? "The robber is already on the only desert."
+                          : `No ${name} ${r.number ?? ""} to move to. Try again.`,
+                );
+            } else if (r.hexes.length === 1) {
+                placeRobber(r.hexes[0]);
+            } else {
+                setCode(next);
+                setCandidates(r.hexes);
+            }
+        },
+        [placeRobber, say],
+    );
+
+    /** N, M and P wipe the board: once the game has started they need a second press. */
+    const confirmed = useCallback(
+        (key: string, what: string) => {
+            const s = stateRef.current;
+            if (!s || !gameStarted(s) || armed === key) {
+                setArmed(null);
+                return true;
+            }
+            setArmed(key);
+            if (armedTimer.current) window.clearTimeout(armedTimer.current);
+            armedTimer.current = window.setTimeout(() => setArmed(null), CONFIRM_MS);
+            say(`Press ${key} again to ${what}. This clears the rolls and log of this game.`);
+            return false;
+        },
+        [armed, say],
+    );
+
+    const freshBoard = useCallback(
+        (next: TableState, msg: string) => {
+            setState(next);
+            setMode("play");
+            setShownRollId(null);
+            setHint(true);
+            say(msg);
+        },
+        [setState, say],
+    );
+
     // Keyboard shortcuts.
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
@@ -774,22 +1024,60 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             const s = stateRef.current;
             if (!s || setup) return;
             const k = e.key;
+            if (e.altKey) return; // leave Alt+F4 and friends to the system
+            if (showHelp && !projector) {
+                setShowHelp(false);
+                return;
+            }
+
+            // Robber mode first: letters are resource codes there (O is ore, L lumber...).
+            if (!projector && robberActive && !e.ctrlKey && !e.metaKey) {
+                if (/^[a-zA-Z]$/.test(k) && terrainForKey(k)) {
+                    return robberCode(k);
+                }
+                if (/^[0-9]$/.test(k)) {
+                    if (candidates.length > 1) {
+                        const i = Number(k) - 1;
+                        if (i >= 0 && i < candidates.length) placeRobber(candidates[i]);
+                        else say(`Press ${candidates.map((_, j) => j + 1).join(" or ")}.`);
+                        return;
+                    }
+                    if (!code) return say("Type the resource letter first, then the number, like W6.");
+                    return robberCode(code + k);
+                }
+                if (k === "Backspace") {
+                    setCandidates([]);
+                    return setCode((c) => c.slice(0, -1));
+                }
+                if (k === "Escape") {
+                    if (code || candidates.length) {
+                        setCode("");
+                        setCandidates([]);
+                    } else if (mode === "robber" && !s.robberPending) {
+                        setMode("play");
+                    } else {
+                        say("After a 7 the robber has to move. Type its hex, or U to undo the 7.");
+                    }
+                    return;
+                }
+                if (k === " " || k === "Enter") {
+                    e.preventDefault();
+                    return say("Type the robber's hex first, like W6.");
+                }
+            }
+
             if (k === "f" || k === "F") return toggleFullscreen();
             if (k === "[") return setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }));
             if (k === "]") return setView((v) => ({ ...v, zoom: Math.min(1.6, +(v.zoom + 0.05).toFixed(2)) }));
             if (k === "o" || k === "O") return setView((v) => ({ ...v, rotation: (v.rotation + 90) % 360 }));
             if (k === "h" || k === "H") return setView((v) => ({ ...v, hud: !v.hud }));
-            if (k === "c" || k === "C") return setCalibrate((x) => !x);
             if (projector) return;
-            poke();
-            if (k === " ") {
-                e.preventDefault();
-                return doRoll();
-            }
+            if (k === "?" || k === "/") return setShowHelp(true);
             if (k === "Escape") {
                 setTyped("");
                 setMode("play");
                 setShowLog(false);
+                setArmed(null);
                 return;
             }
             if (mode === "pieces" && /^[1-6]$/.test(k)) {
@@ -805,23 +1093,82 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 return;
             }
             if (k === "Backspace") return setTyped((t) => t.slice(0, -1));
-            if (k === "Enter") {
-                const n = Number(typed);
-                setTyped("");
-                if (n >= 2 && n <= 12) enterRoll(n);
-                return;
+            if (k === " " || k === "Enter") {
+                e.preventDefault();
+                if (k === "Enter" && typed) {
+                    const n = Number(typed);
+                    setTyped("");
+                    if (n >= 2 && n <= 12) enterRoll(n);
+                    else say("A roll is 2 to 12.");
+                    return;
+                }
+                return doRoll();
             }
             if ((k === "z" || k === "Z") && (e.ctrlKey || e.metaKey)) return undo();
-            if (k === "p" || k === "P") return setMode((m) => (m === "pieces" ? "play" : "pieces"));
-            if (k === "r" || k === "R") return setMode((m) => (m === "robber" ? "play" : "robber"));
-            if (k === "l" || k === "L") return setShowLog((x) => !x);
+            if (e.ctrlKey || e.metaKey) return;
+            const K = k.toUpperCase();
+            if (K === "U") return undo();
+            if (K === "R") {
+                setMode((m) => (m === "robber" ? "play" : "robber"));
+                return;
+            }
+            if (K === "N") {
+                if (confirmed("N", "deal a new board")) {
+                    freshBoard(newGame(s.players, s.board.size), `New board dealt: ${BOARD_NAME[s.board.size]}.`);
+                }
+                return;
+            }
+            if (K === "M") {
+                const size: BoardSize = s.board.size === "standard" ? "large" : "standard";
+                if (confirmed("M", `switch to the ${BOARD_NAME[size]}`)) {
+                    freshBoard(newGame(s.players, size), `Map: ${BOARD_NAME[size]}.`);
+                }
+                return;
+            }
+            if (K === "P") {
+                const count = s.players.length >= 6 ? 3 : s.players.length + 1;
+                if (confirmed("P", `change to ${count} players`)) {
+                    const next = withPlayerCount(s, count);
+                    const resized = next.board !== s.board;
+                    if (resized) {
+                        freshBoard(next, `${count} players: ${BOARD_NAME[next.board.size]}.`);
+                    } else {
+                        setState(next);
+                        say(`${count} players: ${next.players.map((p) => p.name).join(", ")}.`);
+                    }
+                }
+                return;
+            }
+            if (K === "G") return setSetup(true);
+            if (K === "T") return setMode((m) => (m === "pieces" ? "play" : "pieces"));
+            if (K === "L") return setShowLog((x) => !x);
             if (k === "ArrowRight") return setState({ ...s, nextRoller: (s.nextRoller + 1) % s.players.length });
             if (k === "ArrowLeft")
                 return setState({ ...s, nextRoller: (s.nextRoller + s.players.length - 1) % s.players.length });
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [setup, projector, mode, typed, doRoll, enterRoll, undo, poke, setView, setState, toggleFullscreen]);
+    }, [
+        setup,
+        projector,
+        mode,
+        typed,
+        code,
+        candidates,
+        robberActive,
+        showHelp,
+        doRoll,
+        enterRoll,
+        undo,
+        say,
+        setView,
+        setState,
+        toggleFullscreen,
+        robberCode,
+        placeRobber,
+        confirmed,
+        freshBoard,
+    ]);
 
     useEffect(() => {
         document.title = projector ? "Projector · Table mode" : "Table mode";
@@ -839,8 +1186,9 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     onStart={(players, size) => {
                         setState(newGame(players, size));
                         setSetup(false);
-                        setMode("pieces");
+                        setMode("play");
                         setSelPlayer(0);
+                        setShownRollId(null);
                     }}
                 />
             </>
@@ -857,7 +1205,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
     const roller = state.players[state.nextRoller];
     const lastRoller = shown ? state.players[shown.roller] : null;
-    const controlsVisible = !projector && (active || mode !== "play" || showLog || confirmNew);
+    const controlsVisible = !projector && (active || mode === "pieces" || showLog || confirmNew);
     const started = gameStarted(state);
 
     return (
@@ -866,11 +1214,29 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             style={{ cursor: controlsVisible ? undefined : "none" }}
         >
             <style>{`
-                @keyframes tmPulse { 0%,100% { opacity: 1 } 50% { opacity: .45 } }
-                .tm-pulse { animation: tmPulse 1.1s ease-in-out 6; will-change: opacity; }
+                @keyframes tmPulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+                .tm-pulse { animation: tmPulse 0.9s ease-in-out infinite; will-change: opacity; }
+                @keyframes tmFlash { 0%,100% { opacity: 1 } 50% { opacity: .2 } }
+                .tm-flash { animation: tmFlash 0.6s ease-in-out infinite; will-change: opacity; }
+                @keyframes tmTumbleA {
+                    0% { transform: translate(-260px,-120px) rotate(0deg) }
+                    35% { transform: translate(-90px,30px) rotate(300deg) }
+                    55% { transform: translate(-40px,-30px) rotate(470deg) }
+                    75% { transform: translate(-10px,10px) rotate(610deg) }
+                    100% { transform: translate(0,0) rotate(720deg) }
+                }
+                @keyframes tmTumbleB {
+                    0% { transform: translate(260px,140px) rotate(0deg) }
+                    35% { transform: translate(80px,-40px) rotate(-280deg) }
+                    55% { transform: translate(30px,25px) rotate(-450deg) }
+                    75% { transform: translate(8px,-8px) rotate(-600deg) }
+                    100% { transform: translate(0,0) rotate(-720deg) }
+                }
+                .tm-tumble-a { animation: tmTumbleA ${ROLL_ANIM_MS}ms cubic-bezier(.2,.7,.3,1) both; }
+                .tm-tumble-b { animation: tmTumbleB ${ROLL_ANIM_MS}ms cubic-bezier(.2,.7,.3,1) both; }
+                @keyframes tmSeven { 0%,100% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.95) } 50% { box-shadow: inset 0 0 0 14px rgba(255,40,40,.15) } }
+                .tm-seven { animation: tmSeven 0.7s ease-in-out infinite; }
             `}</style>
-
-            {shade && <div className="fixed inset-0" style={{ background: shade, zIndex: 1000 }} />}
 
             <div className="absolute inset-0">
                 <BoardSvg
@@ -879,23 +1245,21 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     highlight={shown}
                     dimOthers={dimOthers}
                     mode={mode}
-                    showCorners={!projector && mode === "pieces" && !calibrate}
-                    calibrate={calibrate}
+                    showCorners={!projector && mode === "pieces"}
+                    candidates={candidates}
                     onHex={onHex}
                     onVertex={onVertex}
                 />
             </div>
 
-            {view.hud && !calibrate && (
+            {/* Red flashing frame while the robber waits to be placed after a 7 */}
+            {state.robberPending && shown?.total === 7 && <div className="absolute inset-0 tm-seven pointer-events-none" />}
+
+            {view.hud && (
                 <>
                     {/* Dice and roller, top left */}
                     <div className="absolute top-4 left-4 flex items-center gap-3 pointer-events-none">
-                        {rolling ? (
-                            <>
-                                <DieFace value={rolling[0]} />
-                                <DieFace value={rolling[1]} />
-                            </>
-                        ) : shown ? (
+                        {shown && !bigDice ? (
                             <>
                                 {shown.dice ? (
                                     <>
@@ -934,25 +1298,53 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         </div>
                     </div>
 
-                    {/* What the roll produced, bottom centre */}
-                    {shown && !rolling && (
+                    {/* What the roll produced, bottom right */}
+                    {shown && !bigDice && shown.total !== 7 && Object.keys(shown.gains).length > 0 && (
                         <div className="absolute right-4 bottom-4 flex justify-end pointer-events-none">
                             <div className="rounded-2xl bg-black/70 px-3 py-2 text-2xl max-w-[340px] flex flex-col items-end">
-                                {shown.total === 7 ? (
-                                    <span className="font-bold text-red-300">
-                                        7: anyone with more than 7 cards discards half. {state.robberPending
-                                            ? projector
-                                                ? "Move the robber."
-                                                : "Click a hex to move the robber."
-                                            : ""}
-                                    </span>
-                                ) : (
-                                    <GainChips gains={shown.gains} players={state.players} />
-                                )}
+                                <GainChips gains={shown.gains} players={state.players} />
                             </div>
                         </div>
                     )}
                 </>
+            )}
+
+            {/* Tumbling dice in the middle of the screen */}
+            {bigDice && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
+                    <div className="flex items-center gap-8 rounded-3xl bg-black/55 px-10 py-8">
+                        <div className={bigDice.settled ? "" : "tm-tumble-a"}>
+                            <DieFace value={bigDice.faces[0]} size={170} />
+                        </div>
+                        <div className={bigDice.settled ? "" : "tm-tumble-b"}>
+                            <DieFace value={bigDice.faces[1]} size={170} />
+                        </div>
+                        {bigDice.settled && (
+                            <div className={`text-9xl font-black ${bigDice.faces[0] + bigDice.faces[1] === 7 ? "text-red-400" : ""}`}>
+                                {bigDice.faces[0] + bigDice.faces[1]}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Seven: big warning */}
+            {sevenBanner && shown?.total === 7 && !bigDice && !code && (
+                <div className="absolute inset-x-0 top-1/3 flex justify-center pointer-events-none z-30">
+                    <div className="rounded-3xl bg-red-700/95 border-4 border-white px-10 py-6 text-center shadow-2xl max-w-3xl">
+                        <div className="text-7xl font-black">7: ROBBER!</div>
+                        <div className="text-3xl font-bold mt-2">Anyone with more than 7 cards discards half.</div>
+                        <div className="text-2xl mt-2">
+                            {projector ? "Move the robber." : "Move the robber, then type its hex, like W6."}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {view.hud && shown && shown.blocked !== null && shown.blocked === state.robber && !bigDice && (
+                <div className="absolute left-4 bottom-4 rounded-xl bg-black/75 px-4 py-2 text-xl text-red-300 pointer-events-none">
+                    Robber blocks {hexLabel(state.board.hexes[shown.blocked])}
+                </div>
             )}
 
             {typed && !projector && (
@@ -962,13 +1354,35 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </div>
             )}
 
-            {(mode !== "play" || state.robberPending) && !projector && (
+            {robberActive && !projector && !(bigDice && !bigDice.settled) && (
+                <RobberPanel
+                    code={code}
+                    candidates={candidates}
+                    pending={state.robberPending}
+                    labels={candidates.map((id, i) => `${i + 1}: ${hexLabel(state.board.hexes[id])}`)}
+                />
+            )}
+
+            {mode === "pieces" && !projector && (
                 <div className="absolute top-28 right-4 max-w-sm rounded-xl bg-black/75 px-4 py-2 text-lg text-right pointer-events-none">
-                    {mode === "pieces"
-                        ? "Click a corner: settlement, click again: city, again: remove. Keys 1-6 pick the player."
-                        : "Click a hex to move the robber there."}
+                    Click a corner: settlement, click again: city, again: remove. Keys 1-6 pick the player. T or Esc
+                    to finish.
                 </div>
             )}
+
+            {notice && !projector && (
+                <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-black/85 px-6 py-3 text-2xl text-center pointer-events-none z-30 max-w-[80vw]">
+                    {notice}
+                </div>
+            )}
+
+            {hint && !projector && !notice && !robberActive && (
+                <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-black/70 px-5 py-2 text-xl text-center whitespace-nowrap pointer-events-none">
+                    {state.players.length} players · {BOARD_NAME[state.board.size]} · Space rolls · ? shows all keys
+                </div>
+            )}
+
+            {showHelp && !projector && <KeyHelp />}
 
             {showLog && !projector && (
                 <LogPanel
@@ -1000,7 +1414,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </div>
             )}
 
-            {/* Toolbar */}
+            {/* Mouse toolbar: optional, hides when the mouse is still */}
             <div
                 className="absolute left-0 top-32 bottom-0 w-[290px] z-20 transition-opacity duration-300 overflow-auto"
                 style={{ opacity: controlsVisible ? 1 : 0, pointerEvents: controlsVisible ? "auto" : "none" }}
@@ -1019,15 +1433,15 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                             {n}
                         </button>
                     ))}
-                    <button onClick={undo} className="px-3 py-2 rounded-lg bg-white/10" title="Ctrl+Z">
-                        Undo roll
+                    <button onClick={undo} className="px-3 py-2 rounded-lg bg-white/10" title="U or Ctrl+Z">
+                        Undo roll (U)
                     </button>
                     <span className="w-full h-px bg-white/15 my-1" />
                     <button
                         onClick={() => setMode(mode === "pieces" ? "play" : "pieces")}
                         className={`px-3 py-2 rounded-lg ${mode === "pieces" ? "bg-yellow-400 text-black" : "bg-white/10"}`}
                     >
-                        Pieces (P)
+                        Pieces (T)
                     </button>
                     {mode === "pieces" &&
                         state.players.map((p, i) => (
@@ -1053,6 +1467,9 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     <button onClick={() => setShowLog(!showLog)} className="px-3 py-2 rounded-lg bg-white/10">
                         Log (L)
                     </button>
+                    <button onClick={() => setShowHelp(true)} className="px-3 py-2 rounded-lg bg-white/10">
+                        Keys (?)
+                    </button>
                     <span className="w-full h-px bg-white/15 my-1" />
                     <button onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }))} className="w-9 h-9 rounded-lg bg-white/10" title="Smaller ([)">
                         −
@@ -1073,13 +1490,13 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         <button
                             onClick={() => setState({ ...newGame(state.players, state.board.size), nextRoller: state.nextRoller })}
                             className="px-3 py-2 rounded-lg bg-white/10"
-                            title="Deal a new random board (only before the first roll)"
+                            title="Deal a new random board (N)"
                         >
-                            Reshuffle board
+                            Reshuffle board (N)
                         </button>
                     )}
                     <button onClick={() => setConfirmNew(true)} className="px-3 py-2 rounded-lg bg-white/10">
-                        New game
+                        New game (G)
                     </button>
                 </div>
             </div>

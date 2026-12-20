@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import {
     applyRoll,
     cycleBuilding,
+    defaultPlayers,
     generateBoard,
+    matchRobberCode,
+    terrainForKey,
+    withPlayerCount,
     moveRobber,
     neighbours,
     newGame,
@@ -117,4 +121,101 @@ test("builds after the first roll are logged as spending", () => {
     assert.equal(t.builds.city, 1);
     assert.equal(t.spent.ore, 3);
     assert.equal(t.spent.wheat, 3);
+});
+
+test("robber code: letter + number finds the hex, skipping the robber's own hex", () => {
+    const g = newGame(players, "standard", seeded(5));
+    const target = g.board.hexes.find((h) => h.terrain === "wheat" && h.number !== null)!;
+    const r = matchRobberCode(g.board, `w${target.number}`, g.robber);
+    assert.equal(r.status, "match");
+    if (r.status === "match") {
+        assert.ok(r.hexes.includes(target.id));
+        for (const id of r.hexes) {
+            assert.equal(g.board.hexes[id].terrain, "wheat");
+            assert.equal(g.board.hexes[id].number, target.number);
+        }
+    }
+    // The robber's own hex is never offered.
+    const here = matchRobberCode(g.board, `W${target.number}`, target.id);
+    if (here.status === "match") assert.ok(!here.hexes.includes(target.id));
+});
+
+test("robber code: partial, two-digit numbers, desert and bad codes", () => {
+    const g = newGame(players, "standard", seeded(9));
+    assert.equal(matchRobberCode(g.board, "", g.robber).status, "empty");
+    assert.equal(matchRobberCode(g.board, "O", g.robber).status, "partial");
+    assert.equal(matchRobberCode(g.board, "O1", g.robber).status, "partial");
+    assert.equal(matchRobberCode(g.board, "X6", g.robber).status, "none");
+    assert.equal(matchRobberCode(g.board, "W7", g.robber).status, "none");
+    const ten = g.board.hexes.find((h) => h.number === 10)!;
+    const code = `${ten.terrain === "wheat" ? "W" : ten.terrain === "wood" ? "L" : ten.terrain === "brick" ? "B" : ten.terrain === "wool" ? "S" : "O"}10`;
+    const r = matchRobberCode(g.board, code, g.robber);
+    assert.equal(r.status, "match");
+    // Robber starts on the only desert, so D has nowhere to go; elsewhere it finds the desert.
+    assert.equal(matchRobberCode(g.board, "D", g.robber).status, "none");
+    const away = moveRobber(g, ten.id);
+    const d = matchRobberCode(away.board, "d", away.robber);
+    assert.equal(d.status, "match");
+    assert.equal(terrainForKey("g"), "wheat");
+    assert.equal(terrainForKey("s"), "wool");
+    assert.equal(terrainForKey("l"), "wood");
+});
+
+test("robber code: two hexes of one resource with the same number both match", () => {
+    for (let seed = 1; seed < 400; seed++) {
+        const g = newGame(players, "large", seeded(seed));
+        const seen = new Map<string, number[]>();
+        for (const h of g.board.hexes) {
+            if (h.number === null || h.id === g.robber) continue;
+            const k = `${h.terrain}${h.number}`;
+            seen.set(k, [...(seen.get(k) || []), h.id]);
+        }
+        const dup = Array.from(seen.entries()).find(([, ids]) => ids.length > 1);
+        if (!dup) continue;
+        const h = g.board.hexes[dup[1][0]];
+        const letter = { wheat: "W", wood: "L", brick: "B", wool: "S", ore: "O", desert: "D" }[h.terrain];
+        const r = matchRobberCode(g.board, `${letter}${h.number}`, g.robber);
+        assert.equal(r.status, "match");
+        if (r.status === "match") assert.deepEqual(r.hexes.sort(), dup[1].sort());
+        return;
+    }
+    assert.fail("no board with a repeated resource+number found");
+});
+
+test("robber blocks production on its hex until it moves", () => {
+    let g = newGame(players, "standard", seeded(11));
+    const h = g.board.hexes.find((x) => x.number !== null)!;
+    g = cycleBuilding(g, h.vertices[0], 0);
+    g = moveRobber(g, h.id);
+    let r = production(g.board, g.buildings, g.robber, h.number!);
+    assert.equal(r.blocked, h.id);
+    assert.equal(r.gains[0]?.[h.terrain as "ore"] ?? 0, 0);
+    const other = g.board.hexes.find((x) => x.id !== h.id)!;
+    g = moveRobber(g, other.id);
+    r = production(g.board, g.buildings, g.robber, h.number!);
+    assert.equal(r.blocked, null);
+    assert.ok((r.gains[0]?.[h.terrain as "ore"] ?? 0) >= 1);
+});
+
+test("player count switches board size and keeps existing players", () => {
+    const g = newGame(defaultPlayers(4), "standard", seeded(3));
+    assert.equal(g.players.length, 4);
+    const six = withPlayerCount(g, 6, seeded(4));
+    assert.equal(six.players.length, 6);
+    assert.equal(six.board.size, "large");
+    assert.deepEqual(six.players.slice(0, 4), g.players);
+    assert.equal(new Set(six.players.map((p) => p.color)).size, 6);
+    const three = withPlayerCount(g, 3, seeded(4));
+    assert.equal(three.board, g.board); // same size: board kept
+    assert.equal(three.players.length, 3);
+    const back = withPlayerCount(six, 4, seeded(4));
+    assert.equal(back.board.size, "standard");
+});
+
+test("a 7 puts the game in robber mode with nothing produced", () => {
+    const g = applyRoll(newGame(players, "standard", seeded(2)), 7, [3, 4]);
+    assert.equal(g.robberPending, true);
+    const moved = moveRobber(g, 3);
+    assert.equal(moved.robberPending, false);
+    assert.equal(moved.robber, 3);
 });

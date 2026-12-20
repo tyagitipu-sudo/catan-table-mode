@@ -9,9 +9,11 @@ Use this to continue the work on this machine. Private game for friends, not a p
    - Runs on the owner's Windows PC in `D:\Catan` (`Start Catan.cmd` pulls latest and starts; `Play Online.cmd` opens a free Cloudflare quick-tunnel link so friends join in a browser with no install).
    - Repo rule (AGENTS.md): update docs (GAME_RULES_SPEC.md, RULEBOOK_PARITY.md) with every change.
 2. **Projector table mode** (in-person play): https://github.com/tyagitipu-sudo/catan-table-mode (public)
-   - Projector over the table shows only the map; real cards and pieces. Software dice or type in a real roll; producing hexes light up; 7 reminds discard + robber move. Optional piece tracking and a log of what each player got/spent. 3-6 players, 30-hex board for 5-6.
+   - Projector over the table shows only the map; real cards and pieces. Keyboard only (wireless keyboard on the Pi), no camera: the camera vision pipeline was removed on 2026-12-20 by the owner's decision.
+   - Software dice (tumbling animation + sound) or type in a real roll; producing hexes pulse; a 7 shows a warning and goes straight into robber mode, where the robber's new hex is typed as resource letter + number (W grain, L lumber, B brick, S wool, O ore, D desert; e.g. W6). Two matching hexes flash 1/2 to pick. The robber hex never lights or produces. Optional mouse piece tracking and a log. 3-6 players, 30-hex board for 5-6.
    - React + esbuild into one offline file `dist/catan-table.html`. `npm test`, `npm run typecheck`, `npm run build`. Logic in `src/model.ts`.
-   - Keys: Space roll, number + Enter for a real roll, L log, F full screen, `[` `]` resize board.
+   - Keys: Space roll, number + Enter real roll, U undo, R robber, N new board, M map size, P player count (N/M/P need a 2nd press mid-game), L log, F full screen, `[` `]` resize, O rotate, ? help. Full list in `keyboard-table/README.md`.
+   - `keyboard-table/` is a ready-to-copy folder for a friend's Pi (built HTML + `install.sh`); the build refreshes it, commit it with `dist/`.
 
 ## Raspberry Pi 4 (8 GB): installed
 - Raspberry Pi OS with desktop, Debian 13 (Trixie), 64-bit, booting from a USB SSD; labwc desktop. Reachable via Raspberry Pi Connect and SSH (key login from the dev PC).
@@ -27,7 +29,6 @@ Use this to continue the work on this machine. Private game for friends, not a p
 
 ## Ideas for later (not started)
 - Control the table board from a phone.
-- Webcam tracking of pieces; played Knight cards carry a hidden marker (row of 7 diamonds) a camera can read.
 
 ## Physical bits (done)
 - 3D-printable settlement/city/road STLs and new retro card print sheets (54 x 80 mm, double-sided A4, rounded corners) were made; files live with the owner.
