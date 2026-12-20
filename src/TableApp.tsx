@@ -1324,6 +1324,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     return;
                 }
                 if (/^[0-4]$/.test(k)) return setMapSel(Number(k));
+                if (k === "+" || k === "=") return setView((v) => ({ ...v, zoom: Math.min(2, +(v.zoom + 0.02).toFixed(2)) }));
+                if (k === "-" || k === "_") return setView((v) => ({ ...v, zoom: Math.max(0.3, +(v.zoom - 0.02).toFixed(2)) }));
                 if (k === "r" || k === "R") return setView((v) => ({ ...v, pins: NO_PINS }));
                 if (k === "Escape" || k === "Enter") {
                     setMapping(false);
@@ -1682,7 +1684,26 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     <div className="absolute z-50 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/75 px-5 py-3 text-center text-lg pointer-events-none">
                         <div className="font-bold">Fit the map to the table</div>
                         <div>1-4 pick a corner (or drag it) &middot; 0 moves everything</div>
-                        <div>Arrows nudge (Shift = bigger) &middot; [ ] size &middot; O rotate &middot; R reset &middot; J or Enter done</div>
+                        <div>Arrows nudge (Shift = bigger) &middot; + / &minus; scale the tiles &middot; O rotate &middot; R reset &middot; J or Enter done</div>
+                    </div>
+                    <div className="absolute z-50 left-1/2 bottom-8 -translate-x-1/2 flex items-center gap-3 rounded-2xl bg-black/75 px-4 py-2 text-lg">
+                        <span className="opacity-70">Tile scale</span>
+                        <button
+                            onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.3, +(v.zoom - 0.02).toFixed(2)) }))}
+                            className="w-10 h-10 rounded-lg bg-white/15 text-2xl leading-none"
+                        >
+                            &minus;
+                        </button>
+                        <span className="w-16 text-center font-bold">{Math.round(view.zoom * 100)}%</span>
+                        <button
+                            onClick={() => setView((v) => ({ ...v, zoom: Math.min(2, +(v.zoom + 0.02).toFixed(2)) }))}
+                            className="w-10 h-10 rounded-lg bg-white/15 text-2xl leading-none"
+                        >
+                            +
+                        </button>
+                        <button onClick={() => setView((v) => ({ ...v, zoom: DEFAULT_VIEW.zoom }))} className="px-3 h-10 rounded-lg bg-white/15">
+                            Reset
+                        </button>
                     </div>
                 </>
             )}
