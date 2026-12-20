@@ -49,7 +49,7 @@ import {
 } from "./model";
 
 const STATE_KEY = "catan-table.state.v1";
-const VIEW_KEY = "catan-table.view.v1";
+const VIEW_KEY = "catan-table.view.v2";
 /** How long the producing hexes pulse and the rest stay dimmed after a roll. */
 const HIGHLIGHT_MS = 8000;
 /** Dice tumble in the middle of the screen for this long... */
@@ -84,9 +84,39 @@ interface ViewPrefs {
     zoom: number;
     rotation: number;
     hud: boolean;
+    /** Projection mapping: how far each screen corner (top-left, top-right, bottom-right, bottom-left) is
+     *  pulled, as a fraction of the window width / height: [dx, dy] for each. All zeros = no warp. */
+    pins: number[];
 }
 
-const DEFAULT_VIEW: ViewPrefs = { zoom: 1, rotation: 0, hud: true };
+const NO_PINS = [0, 0, 0, 0, 0, 0, 0, 0];
+const DEFAULT_VIEW: ViewPrefs = { zoom: 0.9, rotation: 0, hud: true, pins: NO_PINS };
+
+/** CSS matrix3d that maps the w x h window onto the quad `dst` (4 x,y points, same corner order). */
+function quadMatrix(w: number, h: number, dst: number[]): string {
+    const src = [0, 0, w, 0, w, h, 0, h];
+    // Solve for the 8 homography parameters (a..h) by Gaussian elimination.
+    const m: number[][] = [];
+    for (let i = 0; i < 4; i++) {
+        const x = src[i * 2], y = src[i * 2 + 1], u = dst[i * 2], v = dst[i * 2 + 1];
+        m.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]);
+        m.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]);
+    }
+    for (let c = 0; c < 8; c++) {
+        let piv = c;
+        for (let r = c + 1; r < 8; r++) if (Math.abs(m[r][c]) > Math.abs(m[piv][c])) piv = r;
+        [m[c], m[piv]] = [m[piv], m[c]];
+        const d = m[c][c] || 1e-9;
+        for (let k = c; k < 9; k++) m[c][k] /= d;
+        for (let r = 0; r < 8; r++) {
+            if (r === c) continue;
+            const f = m[r][c];
+            for (let k = c; k < 9; k++) m[r][k] -= f * m[c][k];
+        }
+    }
+    const [a, b, c, d, e, f, g, hh] = m.map((row) => row[8]);
+    return `matrix3d(${a},${d},0,${g},${b},${e},0,${hh},0,0,1,0,${c},${f},0,1)`;
+}
 
 function loadState(): TableState | null {
     try {
@@ -110,7 +140,9 @@ function loadState(): TableState | null {
 function loadView(key: string): ViewPrefs {
     try {
         const raw = localStorage.getItem(key);
-        return raw ? { ...DEFAULT_VIEW, ...JSON.parse(raw) } : DEFAULT_VIEW;
+        const v = raw ? { ...DEFAULT_VIEW, ...JSON.parse(raw) } : DEFAULT_VIEW;
+        if (!Array.isArray(v.pins) || v.pins.length !== 8) v.pins = NO_PINS;
+        return v;
     } catch {
         return DEFAULT_VIEW;
     }
@@ -281,20 +313,22 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                 <polygon points={polyPoints(hexCorners(h))} fill="#000" opacity="0.5" />
                             )}
                             {isLit && (
-                                // Plain strokes instead of a blur filter: cheap enough for a Raspberry Pi.
-                                <g className={dimOthers ? "tm-pulse" : ""}>
-                                    <polygon
-                                        points={polyPoints(hexCorners(h, HEX_SIZE * 0.92))}
-                                        fill="none"
-                                        stroke="#ffe14d"
-                                        strokeOpacity="0.35"
-                                        strokeWidth="22"
+                                // The tile itself glows: a brightened copy of the art, pulsing over the original.
+                                <g className={dimOthers ? "tm-pulse" : ""} pointerEvents="none">
+                                    <image
+                                        href={TILE_IMG[h.terrain]}
+                                        x={h.x - HEX_WIDTH / 2}
+                                        y={h.y - HEX_SIZE}
+                                        width={HEX_WIDTH}
+                                        height={HEX_SIZE * 2}
+                                        preserveAspectRatio="none"
+                                        style={{ filter: "brightness(1.75) saturate(1.25)" }}
                                     />
                                     <polygon
-                                        points={polyPoints(hexCorners(h, HEX_SIZE * 0.92))}
-                                        fill="none"
-                                        stroke="#ffe14d"
-                                        strokeWidth="9"
+                                        points={polyPoints(hexCorners(h))}
+                                        fill="#fff3c4"
+                                        opacity="0.28"
+                                        style={{ mixBlendMode: "screen" }}
                                     />
                                 </g>
                             )}
@@ -748,6 +782,16 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [loaded, setLoaded] = useState(false);
     const [view, setViewRaw] = useState<ViewPrefs>(DEFAULT_VIEW);
     const [mode, setMode] = useState<Mode>("play");
+    // Projection mapping: M turns it on; 1-4 pick a corner, 0 moves everything.
+    const [mapping, setMapping] = useState(false);
+    const [mapSel, setMapSel] = useState(0);
+    const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
+    const dragPin = useRef<number | null>(null);
+    useEffect(() => {
+        const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
     const [selPlayer, setSelPlayer] = useState(0);
     const [showLog, setShowLog] = useState(false);
     const [showHelp, setShowHelp] = useState(false);
@@ -1105,6 +1149,28 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (!s || setup) return;
             const k = e.key;
             if (e.altKey) return; // leave Alt+F4 and friends to the system
+            if (k === "m" || k === "M") {
+                setMapping((on) => !on);
+                return;
+            }
+            if (mapping) {
+                const step = e.shiftKey ? 0.01 : 0.002;
+                const arrows: Record<string, [number, number]> = {
+                    ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
+                };
+                if (arrows[k]) {
+                    e.preventDefault();
+                    const [dx, dy] = arrows[k];
+                    setView((v) => ({
+                        ...v,
+                        pins: v.pins.map((p, i) => (mapSel === 0 || Math.floor(i / 2) === mapSel - 1 ? p + (i % 2 ? dy : dx) : p)),
+                    }));
+                    return;
+                }
+                if (/^[0-4]$/.test(k)) return setMapSel(Number(k));
+                if (k === "r" || k === "R") return setView((v) => ({ ...v, pins: NO_PINS }));
+                if (k === "Escape" || k === "Enter") return setMapping(false);
+            }
             if (showHelp && !projector) {
                 setShowHelp(false);
                 return;
@@ -1239,6 +1305,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     }, [
         setup,
         projector,
+        mapping,
+        mapSel,
         mode,
         typed,
         code,
@@ -1314,17 +1382,17 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 @keyframes tmFlash { 0%,100% { opacity: 1 } 50% { opacity: .2 } }
                 .tm-flash { animation: tmFlash 0.6s ease-in-out infinite; will-change: opacity; }
                 @keyframes tmTumbleA {
-                    0% { transform: translate(-260px,-120px) rotate(0deg) }
-                    35% { transform: translate(-90px,30px) rotate(300deg) }
-                    55% { transform: translate(-40px,-30px) rotate(470deg) }
-                    75% { transform: translate(-10px,10px) rotate(610deg) }
+                    0% { transform: translate(-90px,-50px) rotate(0deg) }
+                    35% { transform: translate(-30px,12px) rotate(300deg) }
+                    55% { transform: translate(-14px,-12px) rotate(470deg) }
+                    75% { transform: translate(-4px,4px) rotate(610deg) }
                     100% { transform: translate(0,0) rotate(720deg) }
                 }
                 @keyframes tmTumbleB {
-                    0% { transform: translate(260px,140px) rotate(0deg) }
-                    35% { transform: translate(80px,-40px) rotate(-280deg) }
-                    55% { transform: translate(30px,25px) rotate(-450deg) }
-                    75% { transform: translate(8px,-8px) rotate(-600deg) }
+                    0% { transform: translate(90px,60px) rotate(0deg) }
+                    35% { transform: translate(28px,-16px) rotate(-280deg) }
+                    55% { transform: translate(10px,10px) rotate(-450deg) }
+                    75% { transform: translate(3px,-3px) rotate(-600deg) }
                     100% { transform: translate(0,0) rotate(-720deg) }
                 }
                 .tm-tumble-a { animation: tmTumbleA ${ROLL_ANIM_MS}ms cubic-bezier(.2,.7,.3,1) both; }
@@ -1333,7 +1401,34 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 .tm-seven { animation: tmSeven 0.7s ease-in-out infinite; }
             `}</style>
 
-            <div className="absolute inset-0">
+            <div
+                className="absolute inset-0"
+                style={
+                    view.pins.some((p) => p !== 0)
+                        ? {
+                              transformOrigin: "0 0",
+                              transform: quadMatrix(vp.w, vp.h, [
+                                  view.pins[0] * vp.w, view.pins[1] * vp.h,
+                                  vp.w + view.pins[2] * vp.w, view.pins[3] * vp.h,
+                                  vp.w + view.pins[4] * vp.w, vp.h + view.pins[5] * vp.h,
+                                  view.pins[6] * vp.w, vp.h + view.pins[7] * vp.h,
+                              ]),
+                          }
+                        : undefined
+                }
+            >
+                {mapping && (
+                    // Alignment grid that warps with the board.
+                    <div
+                        className="absolute inset-0 pointer-events-none z-20"
+                        style={{
+                            border: "4px solid #50dcff",
+                            backgroundImage:
+                                "linear-gradient(to right, rgba(80,220,255,.45) 2px, transparent 2px), linear-gradient(to bottom, rgba(80,220,255,.45) 2px, transparent 2px)",
+                            backgroundSize: "10% 10%",
+                        }}
+                    />
+                )}
                 <BoardSvg
                     state={state}
                     view={view}
@@ -1346,6 +1441,46 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     onVertex={onVertex}
                 />
             </div>
+
+            {mapping && (
+                <>
+                    {[0, 1, 2, 3].map((i) => {
+                        const bx = i === 1 || i === 2 ? vp.w : 0;
+                        const by = i >= 2 ? vp.h : 0;
+                        const x = bx + view.pins[i * 2] * vp.w;
+                        const y = by + view.pins[i * 2 + 1] * vp.h;
+                        return (
+                            <div
+                                key={i}
+                                onPointerDown={(e) => {
+                                    e.currentTarget.setPointerCapture(e.pointerId);
+                                    dragPin.current = i;
+                                    setMapSel(i + 1);
+                                }}
+                                onPointerMove={(e) => {
+                                    if (dragPin.current !== i) return;
+                                    const nx = (e.clientX - bx) / vp.w, ny = (e.clientY - by) / vp.h;
+                                    setView((v) => ({ ...v, pins: v.pins.map((p, k) => (k === i * 2 ? nx : k === i * 2 + 1 ? ny : p)) }));
+                                }}
+                                onPointerUp={() => (dragPin.current = null)}
+                                className="absolute z-50 rounded-full flex items-center justify-center text-black font-black"
+                                style={{
+                                    left: x - 22, top: y - 22, width: 44, height: 44, touchAction: "none", cursor: "grab",
+                                    background: mapSel === i + 1 || mapSel === 0 ? "#ffe14d" : "#50dcff",
+                                    border: "3px solid #000",
+                                }}
+                            >
+                                {i + 1}
+                            </div>
+                        );
+                    })}
+                    <div className="absolute z-50 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/75 px-5 py-3 text-center text-lg pointer-events-none">
+                        <div className="font-bold">Fit the map to the table</div>
+                        <div>1-4 pick a corner (or drag it) &middot; 0 moves everything</div>
+                        <div>Arrows nudge (Shift = bigger) &middot; [ ] size &middot; O rotate &middot; R reset &middot; M or Enter done</div>
+                    </div>
+                </>
+            )}
 
             {/* Red flashing frame while the robber waits to be placed after a 7 */}
             {state.robberPending && shown?.total === 7 && <div className="absolute inset-0 tm-seven pointer-events-none" />}
@@ -1404,20 +1539,18 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </>
             )}
 
-            {/* Tumbling dice on the right side of the map */}
+            {/* Tumbling dice in the top left corner, small */}
             {bigDice && (
-                <div className="absolute top-1/2 right-6 -translate-y-1/2 pointer-events-none z-30">
-                    <div className="flex flex-col items-center gap-5 rounded-3xl bg-black/55 px-6 py-6">
-                        <div className="flex items-center gap-4">
-                            <div className={bigDice.settled ? "" : "tm-tumble-a"}>
-                                <DieFace value={bigDice.faces[0]} size={120} />
-                            </div>
-                            <div className={bigDice.settled ? "" : "tm-tumble-b"}>
-                                <DieFace value={bigDice.faces[1]} size={120} />
-                            </div>
+                <div className="absolute top-4 left-4 pointer-events-none z-30">
+                    <div className="flex items-center gap-3 rounded-2xl bg-black/55 px-3 py-2">
+                        <div className={bigDice.settled ? "" : "tm-tumble-a"}>
+                            <DieFace value={bigDice.faces[0]} size={52} />
+                        </div>
+                        <div className={bigDice.settled ? "" : "tm-tumble-b"}>
+                            <DieFace value={bigDice.faces[1]} size={52} />
                         </div>
                         {bigDice.settled && (
-                            <div className={`text-8xl font-black ${bigDice.faces[0] + bigDice.faces[1] === 7 ? "text-red-400" : ""}`}>
+                            <div className={`text-5xl font-black pl-1 ${bigDice.faces[0] + bigDice.faces[1] === 7 ? "text-red-400" : ""}`}>
                                 {bigDice.faces[0] + bigDice.faces[1]}
                             </div>
                         )}
