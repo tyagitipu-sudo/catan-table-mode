@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DIE_SIDE, DiceSim, pxPerUnit, type DiePose } from "./diceSim";
-import { DieCube } from "./DieCube";
+import { DieCube, type Spin } from "./DieCube";
 
 import tileDesert from "../assets/tiles/tile-desert.png";
 import tileWood from "../assets/tiles/tile-wood.png";
@@ -1337,6 +1337,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     // played back in one rAF loop that writes each die's CSS transform directly (no React state per frame).
     const latest = state ? lastRoll(state) : null;
     const dieEls = useRef<(HTMLDivElement | null)[]>([null, null]);
+    // Each die's tumble spin (deg/s per cube axis), written by the roll loop from the sim's angular velocity.
+    // The objects stay the same; DieCube reads them every frame.
+    const dieSpins = useRef<[Spin, Spin]>([
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+    ]);
     useEffect(() => {
         if (!loaded) return;
         if (!latest) {
@@ -1368,6 +1374,9 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         const unit = pxPerUnit(vw, vh); // screen px per physics unit: the board's visible square
         const sidePx = Math.round(DIE_SIDE * unit);
         const sim = new DiceSim();
+        // Fixed per die: the axis it tumbles about (set by the throw). The spin rate comes from the physics each frame.
+        const axes = [sim.tumbleAxis(0), sim.tumbleAxis(1)] as const;
+        for (const s of dieSpins.current) (s.x = 0), (s.y = 0);
         setBigDice({ key: "tmRoll" + Math.random().toString(36).slice(2, 9), faces: final, settled: false, sidePx });
         playSound(sounds.dice, DICE_GAIN);
 
@@ -1417,6 +1426,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             last = now;
             if (phase === "fly") {
                 sim.advance(dt);
+                // The physics spin drives the cube: each die's angular velocity (rad/s) in deg/s, along its fixed axis.
+                for (const i of [0, 1] as const) {
+                    const deg = (sim.angularVelocity(i) * 180) / Math.PI;
+                    dieSpins.current[i].x = deg * axes[i].x;
+                    dieSpins.current[i].y = deg * axes[i].y;
+                }
                 if (!sim.isFinished()) {
                     place(0, simPlace(0));
                     place(1, simPlace(1));
@@ -2216,7 +2231,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                                 willChange: "transform",
                             }}
                         >
-                            <DieCube value={bigDice.faces[i]} settled={bigDice.settled} size={bigDice.sidePx} />
+                            <DieCube value={bigDice.faces[i]} settled={bigDice.settled} size={bigDice.sidePx} spin={dieSpins.current[i]} />
                         </div>
                     ))}
                 </div>

@@ -4,8 +4,13 @@ import { memo, useEffect, useRef } from "react";
 
    Each face is absolutely positioned in the middle of the cube and pushed out to the surface with
    translateZ(half size), turned by its own rotateX/rotateY. The cube's own transform (rotateX, then
-   rotateY) decides which face points at the viewer. Only transform and opacity change; no filter,
-   blur or box-shadow. Written with plain DOM writes (no React state per frame) so it stays cheap on a Pi. */
+   rotateY) decides which face points at the viewer. Only transform changes; no filter, blur or box-shadow.
+   Written with plain DOM writes (no React state per frame) so it stays cheap on a Pi.
+
+   The tumble follows the physics: the caller (TableApp's roll loop) writes this die's spin into `spin` every
+   frame, in degrees per second per axis, taken from the sim's angular velocity. This component integrates that
+   rate into the cube angles, so the cube starts fast and slows as the sim does. When the roll settles, the cube
+   eases from its current angles, with its current speed, onto the decided face (no restart, no snap). */
 
 /** Cube rotation (degrees, x then y) that brings face v to the viewer. */
 const REST_DEG: Record<number, [number, number]> = {
@@ -37,26 +42,35 @@ const PIPS: Record<number, [number, number][]> = {
     6: [[1, 1], [3, 1], [1, 2], [3, 2], [1, 3], [3, 3]],
 };
 
-/** Time the cube takes to ease from its tumble into the resting face, in ms. */
+/** Time the cube takes to ease from its tumble onto the resting face, in ms (the minimum: short moves take this long). */
 export const CUBE_SETTLE_MS = 500;
-/** Tumble speed range while in flight, degrees per second, per axis. */
-const TUMBLE_DEG_PER_S: [number, number] = [420, 660];
+/** Longest the settle may peak at, in deg/s. A longer move into the face takes longer rather than moving faster. */
+const SETTLE_PEAK_DEG_S = 360;
 /** Longest frame step used for the tumble (a long frame does not jump the angle). */
 const MAX_STEP_S = 0.1;
 
-const SETTLE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)"; // ease-out
+/** Spin in degrees per second, per cube axis (x = rotateX, y = rotateY). Written by the caller, read every frame. */
+export type Spin = { x: number; y: number };
 
 /** The transform for a cube turned by (x, y) degrees. */
 function cubeTransform(x: number, y: number): string {
     return `rotateX(${x.toFixed(2)}deg) rotateY(${y.toFixed(2)}deg)`;
 }
 
-/** The resting angle for `base` on one axis: a whole number of extra turns past `current`, so the cube keeps
- *  turning forward and arrives on the face (1 or 2 extra full turns, picked at random). */
-function restingAngle(current: number, base: number): number {
-    const turnsPast = Math.ceil((current - base) / 360);
-    const extra = 1 + Math.floor(Math.random() * 2);
-    return base + 360 * (turnsPast + extra);
+/** The nearest angle to `current` that is congruent to `base` (mod 360), reached by turning in the direction the
+ *  cube is already turning (`rate` sign; forward if still). Never goes backwards. */
+function nearestForward(current: number, base: number, rate: number): number {
+    const dir = rate < 0 ? -1 : 1;
+    const d = (((dir * (base - current)) % 360) + 360) % 360; // forward distance, 0 <= d < 360
+    return current + dir * d;
+}
+
+/** Cubic Hermite ease from `from` (moving at `v0` deg/s) to `from + dist` (at rest), over `T` seconds.
+ *  Position and velocity are continuous with the tumble at the start, and the velocity is 0 at the end. */
+function settlePosition(from: number, v0: number, dist: number, T: number, u: number): number {
+    const u2 = u * u;
+    const u3 = u2 * u;
+    return from + v0 * T * (u3 - 2 * u2 + u) + dist * (3 * u2 - 2 * u3);
 }
 
 function Pips({ value }: { value: number }) {
@@ -69,21 +83,30 @@ function Pips({ value }: { value: number }) {
     );
 }
 
-/** A cube die showing `value` once `settled`; before that it tumbles continuously. */
-export const DieCube = memo(function DieCube({ value, settled, size }: { value: number; settled: boolean; size: number }) {
+/** A cube die showing `value` once `settled`; before that it tumbles at the rate in `spin` (set by the caller). */
+export const DieCube = memo(function DieCube({
+    value,
+    settled,
+    size,
+    spin,
+}: {
+    value: number;
+    settled: boolean;
+    size: number;
+    spin: Spin;
+}) {
     const cubeRef = useRef<HTMLDivElement>(null);
     // Current cube angle in degrees (x, y). Written to the DOM only from the effects below.
     const angle = useRef({ x: Math.random() * 360, y: Math.random() * 360 });
     const half = size / 2;
     const radius = size * 0.175; // the corner display's 7/40 rounding
 
-    // In flight: turn the cube at a steady random rate on each axis, one rAF loop per die.
+    // In flight: integrate the physics spin into the angles every frame. The effect depends on `settled` only,
+    // so a change of face never restarts the tumble.
     useEffect(() => {
         if (settled) return;
         const el = cubeRef.current;
         if (!el) return;
-        const rateX = TUMBLE_DEG_PER_S[0] + Math.random() * (TUMBLE_DEG_PER_S[1] - TUMBLE_DEG_PER_S[0]);
-        const rateY = TUMBLE_DEG_PER_S[0] + Math.random() * (TUMBLE_DEG_PER_S[1] - TUMBLE_DEG_PER_S[0]);
         el.style.transition = "none";
         el.style.transform = cubeTransform(angle.current.x, angle.current.y);
         let raf = 0;
@@ -91,28 +114,51 @@ export const DieCube = memo(function DieCube({ value, settled, size }: { value: 
         const frame = (now: number) => {
             const dt = last ? Math.min((now - last) / 1000, MAX_STEP_S) : 0;
             last = now;
-            angle.current = { x: angle.current.x + rateX * dt, y: angle.current.y + rateY * dt };
+            angle.current = { x: angle.current.x + spin.x * dt, y: angle.current.y + spin.y * dt };
             el.style.transform = cubeTransform(angle.current.x, angle.current.y);
             raf = requestAnimationFrame(frame);
         };
         raf = requestAnimationFrame(frame);
         return () => cancelAnimationFrame(raf);
-    }, [settled]);
+    }, [settled, spin]);
 
-    // Settled: ease from where the tumble left off to the resting face, a few turns further on.
+    // Settled: from the current angles, with the current spin as the starting speed, ease (zero speed at the end)
+    // onto the face. A face is shown by two orientations, 180 degrees apart on both axes; take the nearer one
+    // forward. The ease lasts CUBE_SETTLE_MS, or longer if the move is long, so it never peaks above SETTLE_PEAK_DEG_S.
     useEffect(() => {
         if (!settled) return;
         const el = cubeRef.current;
         const rest = REST_DEG[value];
         if (!el || !rest) return;
-        const x = restingAngle(angle.current.x, rest[0]);
-        const y = restingAngle(angle.current.y, rest[1]);
-        el.style.transition = "none";
-        void el.offsetWidth; // flush the tumble's last transform so the transition starts from it
-        el.style.transition = `transform ${CUBE_SETTLE_MS}ms ${SETTLE_EASE}`;
-        el.style.transform = cubeTransform(x, y);
-        angle.current = { x, y };
-    }, [settled, value]);
+        const from = { ...angle.current };
+        const v0 = { x: spin.x, y: spin.y };
+        const plan = (bx: number, by: number) => {
+            const toX = nearestForward(from.x, bx, v0.x);
+            const toY = nearestForward(from.y, by, v0.y);
+            return { toX, toY, dist: Math.hypot(toX - from.x, toY - from.y) };
+        };
+        const a = plan(rest[0], rest[1]);
+        const b = plan(rest[0] + 180, rest[1] + 180);
+        const { toX, toY, dist } = a.dist <= b.dist ? a : b;
+        const dx = toX - from.x;
+        const dy = toY - from.y;
+        // A smooth move from rest peaks near 1.5 x distance / duration, so keep that under SETTLE_PEAK_DEG_S.
+        const durMs = Math.max(CUBE_SETTLE_MS, (1500 * dist) / SETTLE_PEAK_DEG_S);
+        const T = durMs / 1000;
+        let startMs = -1; // set from the first frame's timestamp, so the ease runs on rAF time
+        let raf = 0;
+        const frame = (now: number) => {
+            if (startMs < 0) startMs = now;
+            const u = Math.min(1, (now - startMs) / durMs);
+            const x = u >= 1 ? toX : settlePosition(from.x, v0.x, dx, T, u);
+            const y = u >= 1 ? toY : settlePosition(from.y, v0.y, dy, T, u);
+            angle.current = { x, y };
+            el.style.transform = cubeTransform(x, y);
+            if (u < 1) raf = requestAnimationFrame(frame);
+        };
+        raf = requestAnimationFrame(frame);
+        return () => cancelAnimationFrame(raf);
+    }, [settled, value, spin]);
 
     return (
         <div

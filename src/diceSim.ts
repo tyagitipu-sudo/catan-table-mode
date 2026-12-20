@@ -20,27 +20,29 @@ export const WORLD_HALF = 10;
 /** Side of one die, in world units. */
 export const DIE_SIDE = 0.9;
 /** Longest flight before the dice are treated as at rest, even if still creeping. */
-export const MAX_FLIGHT_S = 3.5;
+export const MAX_FLIGHT_S = 1.0;
 
 const WALL_THICKNESS = 1;
 const DIE_DENSITY = 1;
 const DIE_FRICTION = 0.3;
 const DIE_RESTITUTION = 0.5;
-const DIE_LINEAR_DAMPING = 0.6;
-const DIE_ANGULAR_DAMPING = 0.8;
+const DIE_LINEAR_DAMPING = 7.5;
+const DIE_ANGULAR_DAMPING = 7;
 /** The two dice start this far apart on the x axis (more than one side, so they do not start overlapping). */
 const SPAWN_OFFSET = 0.6;
 /** Throw speed range (world units per second). */
-const SPEED_RANGE: [number, number] = [3, 5];
+const SPEED_RANGE: [number, number] = [15, 19];
 /** Spin range (radians per second, sign random). */
-const SPIN_RANGE: [number, number] = [8, 16];
+const SPIN_RANGE: [number, number] = [16, 24];
 /** A die counts as at rest when it is slower than this (units/s) and spins slower than REST_SPIN (rad/s)... */
-const REST_SPEED = 0.02;
-const REST_SPIN = 0.05;
+const REST_SPEED = 0.15;
+const REST_SPIN = 0.3;
 /** ...for this long in a row (or Box2D has put it to sleep). */
 const REST_HOLD_S = 0.25;
 /** A long frame (tab hidden, GC pause) is clamped so the dice do not jump. */
 const MAX_FRAME_S = 0.1;
+
+type Vec2Like = { x: number; y: number };
 
 export interface DiePose {
     /** Centre, in world units from the middle of the board (y points down, like the screen). */
@@ -68,6 +70,8 @@ function isResting(body: Body): boolean {
 export class DiceSim {
     private readonly world: World;
     private readonly dice: [Body, Body];
+    /** Per die, the unit axis (in the screen plane) the die tumbles about: perpendicular to its launch direction. */
+    private readonly axes: [Vec2Like, Vec2Like];
     private acc = 0;
     private restFor = 0;
     private time = 0;
@@ -88,10 +92,13 @@ export class DiceSim {
         walls.createFixture({ ...wallDef, shape: Box(t, h + t, Vec2(-h - t, 0), 0) });
         walls.createFixture({ ...wallDef, shape: Box(t, h + t, Vec2(h + t, 0), 0) });
 
-        this.dice = [this.throwDie(-SPAWN_OFFSET, rand), this.throwDie(SPAWN_OFFSET, rand)];
+        const a = this.throwDie(-SPAWN_OFFSET, rand);
+        const b = this.throwDie(SPAWN_OFFSET, rand);
+        this.dice = [a.body, b.body];
+        this.axes = [a.axis, b.axis];
     }
 
-    private throwDie(x: number, rand: () => number): Body {
+    private throwDie(x: number, rand: () => number): { body: Body; axis: Vec2Like } {
         const body = this.world.createBody({
             type: "dynamic",
             position: Vec2(x, 0),
@@ -111,7 +118,9 @@ export class DiceSim {
         body.applyLinearImpulse(Vec2(Math.cos(dir) * speed * mass, Math.sin(dir) * speed * mass), body.getWorldCenter(), true);
         const spin = (rand() < 0.5 ? -1 : 1) * lerp(SPIN_RANGE, rand());
         body.applyAngularImpulse(spin * body.getInertia(), true);
-        return body;
+        // A die rolling along its launch direction turns about the axis across that direction (in the screen plane).
+        // The 2D spin is about the screen normal, so it sets the speed of that roll, not the axis.
+        return { body, axis: { x: -Math.sin(dir), y: Math.cos(dir) } };
     }
 
     /** Moves the simulation on by `dt` seconds, in whole fixed steps. Does nothing once finished. */
@@ -150,6 +159,22 @@ export class DiceSim {
     /** Simulated seconds so far. */
     elapsed(): number {
         return this.time;
+    }
+
+    /** Angular velocity of die 0 or 1, in radians per second (signed; positive is counter-clockwise in world axes). */
+    angularVelocity(i: 0 | 1): number {
+        return this.dice[i].getAngularVelocity();
+    }
+
+    /** Linear velocity of die 0 or 1, in world units per second. */
+    linearVelocity(i: 0 | 1): { x: number; y: number } {
+        const v = this.dice[i].getLinearVelocity();
+        return { x: v.x, y: v.y };
+    }
+
+    /** The fixed unit axis (screen plane) that die 0 or 1 tumbles about, set at the throw. */
+    tumbleAxis(i: 0 | 1): { x: number; y: number } {
+        return { ...this.axes[i] };
     }
 
     /** Pose of die 0 or 1. */
