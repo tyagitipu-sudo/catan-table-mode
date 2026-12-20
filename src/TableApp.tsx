@@ -56,6 +56,9 @@ const STATE_KEY = "catan-table.state.v1";
 const VIEW_KEY = "catan-table.view.v2";
 /** How long the producing hexes pulse and the rest stay dimmed after a roll. */
 const HIGHLIGHT_MS = 8000;
+/** Dice roll loudness: 1.5 = 50% louder than the original recording. */
+const DICE_GAIN = 1.5;
+
 /** Dice tumble in the middle of the screen for this long... */
 const ROLL_ANIM_MS = 1100;
 /** ...then show the result there for this long before moving to the corner. */
@@ -88,13 +91,16 @@ interface ViewPrefs {
     zoom: number;
     rotation: number;
     hud: boolean;
+    /** Pan the board, as a fraction of its half-size (0 = centred). */
+    panX: number;
+    panY: number;
     /** Projection mapping: how far each screen corner (top-left, top-right, bottom-right, bottom-left) is
      *  pulled, as a fraction of the window width / height: [dx, dy] for each. All zeros = no warp. */
     pins: number[];
 }
 
 const NO_PINS = [0, 0, 0, 0, 0, 0, 0, 0];
-const DEFAULT_VIEW: ViewPrefs = { zoom: 0.9, rotation: 0, hud: true, pins: NO_PINS };
+const DEFAULT_VIEW: ViewPrefs = { zoom: 0.9, rotation: 0, hud: true, pins: NO_PINS, panX: 0, panY: 0 };
 
 /** CSS matrix3d that maps the w x h window onto the quad `dst` (4 x,y points, same corner order). */
 function quadMatrix(w: number, h: number, dst: number[]): string {
@@ -152,9 +158,17 @@ function loadView(key: string): ViewPrefs {
     }
 }
 
-function playSound(url: string) {
+function playSound(url: string, gain = 1) {
     try {
         const a = new Audio(url);
+        // Plain audio elements cap at full volume, so gains above 1 go through Web Audio.
+        if (gain !== 1 && typeof AudioContext !== "undefined") {
+            const ctx = new AudioContext();
+            const g = ctx.createGain();
+            g.gain.value = gain;
+            ctx.createMediaElementSource(a).connect(g).connect(ctx.destination);
+            void ctx.resume();
+        }
         a.play().catch(() => undefined);
     } catch {
         // sound is optional
@@ -251,6 +265,10 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
         const pts = [...board.hexes, ...board.sea];
         let r = 0;
         for (const p of pts) r = Math.max(r, Math.abs(p.x) + HEX_WIDTH / 2, Math.abs(p.y) + HEX_SIZE);
+        // Harbors and their dock lines sit outside the hexes: keep them inside the box too.
+        for (const p of board.ports) {
+            for (const q of [p, p.a, p.b]) r = Math.max(r, Math.abs(q.x) + HEX_SIZE * 0.5, Math.abs(q.y) + HEX_SIZE * 0.5);
+        }
         // Square box so rotation never shifts or rescales the board.
         const half = r + 10;
         return { half, w: half * 2, h: half * 2 };
@@ -268,7 +286,7 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
             className="w-full h-full block"
             style={{ touchAction: "none" }}
         >
-            <g transform={`rotate(${view.rotation}) scale(${view.zoom})`}>
+            <g transform={`translate(${(view.panX || 0) * box.half} ${(view.panY || 0) * box.half}) rotate(${view.rotation}) scale(${view.zoom})`}>
                 {board.sea.map((p, i) => (
                     <polygon key={`s${i}`} points={polyPoints(hexCorners(p, HEX_SIZE * 1.01))} fill="#174a73" />
                 ))}
@@ -983,6 +1001,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [mapSel, setMapSel] = useState(0);
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
     const dragPin = useRef<number | null>(null);
+    // Mouse drag on the map (mapping mode) moves the board inside the fixed projection area.
+    const panDrag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
     // "Fit to table" works with no game running: it shows a sample board to line up.
     const previewGame = useMemo(() => newGame(defaultPlayers(4)), []);
     const previewOnly = mapping && !realState;
@@ -1156,7 +1176,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             frame++;
             setBigDice({ faces: [1 + ((frame * 7 + 2) % 6), 1 + ((frame * 5 + 3) % 6)], settled: false });
         }, 85);
-        playSound(sounds.dice);
+        playSound(sounds.dice, DICE_GAIN);
         const timers = [
             window.setTimeout(() => {
                 window.clearInterval(spin);
@@ -1369,7 +1389,13 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 const arrows: Record<string, [number, number]> = {
                     ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
                 };
-                if (arrows[k]) {
+                if (!e.ctrlKey && arrows[k]) { // plain arrows: move the map inside the fixed projection area
+                    e.preventDefault();
+                    const [dx, dy] = arrows[k];
+                    setView((v) => ({ ...v, panX: +((v.panX || 0) + dx * 0.02 / step).toFixed(3), panY: +((v.panY || 0) + dy * 0.02 / step).toFixed(3) }));
+                    return;
+                }
+                if (e.ctrlKey && arrows[k]) { // Ctrl+arrows: move the picked projection corner
                     e.preventDefault();
                     const [dx, dy] = arrows[k];
                     setView((v) => ({
@@ -1382,6 +1408,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 if (k === "+" || k === "=") return setView((v) => ({ ...v, zoom: Math.min(2, +(v.zoom + 0.02).toFixed(2)) }));
                 if (k === "-" || k === "_") return setView((v) => ({ ...v, zoom: Math.max(0.3, +(v.zoom - 0.02).toFixed(2)) }));
                 if (k === "r" || k === "R") return setView((v) => ({ ...v, pins: NO_PINS }));
+                if (k === "c" || k === "C") return setView((v) => ({ ...v, panX: 0, panY: 0 }));
                 if (k === "Escape" || k === "Enter") {
                     setMapping(false);
                     if (previewOnly) setMenu(true);
@@ -1694,6 +1721,24 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
             <div
                 className="absolute inset-0"
+                onPointerDown={(e) => {
+                    if (!mapping || dragPin.current !== null) return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    panDrag.current = { x: e.clientX, y: e.clientY, px: view.panX || 0, py: view.panY || 0 };
+                }}
+                onPointerMove={(e) => {
+                    const d = panDrag.current;
+                    if (!d || dragPin.current !== null) return;
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const k = 2 / Math.min(r.width, r.height); // board half-size per screen pixel
+                    setView((v) => ({
+                        ...v,
+                        panX: +(d.px + (e.clientX - d.x) * k).toFixed(3),
+                        panY: +(d.py + (e.clientY - d.y) * k).toFixed(3),
+                    }));
+                }}
+                onPointerUp={() => (panDrag.current = null)}
+                onPointerCancel={() => (panDrag.current = null)}
                 style={
                     view.pins.some((p) => p !== 0)
                         ? {
@@ -1768,7 +1813,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     <div className="absolute z-50 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/75 px-5 py-3 text-center text-lg pointer-events-none">
                         <div className="font-bold">Fit the map to the table</div>
                         <div>1-4 pick a corner (or drag it) &middot; 0 moves everything</div>
-                        <div>Arrows nudge (Shift = bigger) &middot; + / &minus; scale the tiles &middot; O rotate &middot; R reset &middot; J or Enter done</div>
+                        <div>Arrows move the map &middot; Ctrl+arrows move the picked corner (1-4) &middot; C centre &middot; + / &minus; scale the tiles &middot; O rotate &middot; R reset &middot; J or Enter done</div>
                     </div>
                     <div className="absolute z-50 left-1/2 bottom-8 -translate-x-1/2 flex items-center gap-3 rounded-2xl bg-black/75 px-4 py-2 text-lg">
                         <span className="opacity-70">Tile scale</span>
@@ -1787,6 +1832,19 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         </button>
                         <button onClick={() => setView((v) => ({ ...v, zoom: DEFAULT_VIEW.zoom }))} className="px-3 h-10 rounded-lg bg-white/15">
                             Reset
+                        </button>
+                        <span className="opacity-70 ml-2">Move map</span>
+                        {([["←", -1, 0], ["↑", 0, -1], ["↓", 0, 1], ["→", 1, 0]] as const).map(([label, dx, dy]) => (
+                            <button
+                                key={label}
+                                onClick={() => setView((v) => ({ ...v, panX: +((v.panX || 0) + dx * 0.02).toFixed(3), panY: +((v.panY || 0) + dy * 0.02).toFixed(3) }))}
+                                className="w-10 h-10 rounded-lg bg-white/15 text-xl leading-none"
+                            >
+                                {label}
+                            </button>
+                        ))}
+                        <button onClick={() => setView((v) => ({ ...v, panX: 0, panY: 0 }))} className="px-3 h-10 rounded-lg bg-white/15">
+                            Centre
                         </button>
                     </div>
                 </>
