@@ -43,9 +43,11 @@ const PIPS: Record<number, [number, number][]> = {
 };
 
 /** Time the cube takes to ease from its tumble onto the resting face, in ms (the minimum: short moves take this long). */
-export const CUBE_SETTLE_MS = 500;
-/** Longest the settle may peak at, in deg/s. A longer move into the face takes longer rather than moving faster. */
-const SETTLE_PEAK_DEG_S = 360;
+export const CUBE_SETTLE_MS = 450;
+/** Highest the settle may peak at, in deg/s. A longer move into the face takes longer rather than moving faster. */
+const SETTLE_PEAK_DEG_S = 600;
+/** Longest a settle may take, in ms (a guard; the peak cap normally ends the search well before this). */
+const SETTLE_MAX_MS = 2000;
 /** Longest frame step used for the tumble (a long frame does not jump the angle). */
 const MAX_STEP_S = 0.1;
 
@@ -55,6 +57,26 @@ export type Spin = { x: number; y: number };
 /** The transform for a cube turned by (x, y) degrees. */
 function cubeTransform(x: number, y: number): string {
     return `rotateX(${x.toFixed(2)}deg) rotateY(${y.toFixed(2)}deg)`;
+}
+
+/** Peak cube speed (deg/s, per axis vector length) of the settle from spin `v0` over a move (dx, dy) that lasts `T` s.
+ *  Derivative of the settle position below, sampled along the ease. */
+function settlePeak(v0: Spin, dx: number, dy: number, T: number): number {
+    let peak = 0;
+    for (let k = 0; k <= 100; k++) {
+        const u = k / 100;
+        const c1 = 3 * u * u - 4 * u + 1;
+        const c2 = (6 * u - 6 * u * u) / T;
+        peak = Math.max(peak, Math.hypot(v0.x * c1 + dx * c2, v0.y * c1 + dy * c2));
+    }
+    return peak;
+}
+
+/** The shortest settle (ms, at least CUBE_SETTLE_MS) whose peak stays within SETTLE_PEAK_DEG_S. */
+function settleMs(v0: Spin, dx: number, dy: number): number {
+    let ms = CUBE_SETTLE_MS;
+    while (ms < SETTLE_MAX_MS && settlePeak(v0, dx, dy, ms / 1000) > SETTLE_PEAK_DEG_S) ms += 10;
+    return ms;
 }
 
 /** The nearest angle to `current` that is congruent to `base` (mod 360), reached by turning in the direction the
@@ -142,8 +164,8 @@ export const DieCube = memo(function DieCube({
         const { toX, toY, dist } = a.dist <= b.dist ? a : b;
         const dx = toX - from.x;
         const dy = toY - from.y;
-        // A smooth move from rest peaks near 1.5 x distance / duration, so keep that under SETTLE_PEAK_DEG_S.
-        const durMs = Math.max(CUBE_SETTLE_MS, (1500 * dist) / SETTLE_PEAK_DEG_S);
+        // Shortest ease that keeps the peak under SETTLE_PEAK_DEG_S, starting from the current spin (C1 continuous).
+        const durMs = settleMs(v0, dx, dy);
         const T = durMs / 1000;
         let startMs = -1; // set from the first frame's timestamp, so the ease runs on rAF time
         let raf = 0;

@@ -20,14 +20,16 @@ export const WORLD_HALF = 10;
 /** Side of one die, in world units. */
 export const DIE_SIDE = 0.9;
 /** Longest flight before the dice are treated as at rest, even if still creeping. */
-export const MAX_FLIGHT_S = 1.0;
+export const MAX_FLIGHT_S = 0.9;
 
 const WALL_THICKNESS = 1;
 const DIE_DENSITY = 1;
 const DIE_FRICTION = 0.3;
 const DIE_RESTITUTION = 0.5;
-const DIE_LINEAR_DAMPING = 7.5;
-const DIE_ANGULAR_DAMPING = 7;
+/* Light damping: the dice keep rolling (spin ~300 deg/s, still sliding) up to the flight cap, so the cube's landing
+   continues the tumble instead of starting from a near stop. Tuned with a 200-seed sim sweep (see the roll notes). */
+const DIE_LINEAR_DAMPING = 3;
+const DIE_ANGULAR_DAMPING = 1.5;
 /** The two dice start this far apart on the x axis (more than one side, so they do not start overlapping). */
 const SPAWN_OFFSET = 0.6;
 /** Throw speed range (world units per second). */

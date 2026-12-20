@@ -69,7 +69,7 @@ const DICE_GAIN = 1;
  *  growing from corner size to ROLL_ZOOM times corner size on the way. */
 const ROLL_TWEEN_MS = 600;
 /** ...then they sit there this long, showing the result. */
-const ROLL_SETTLE_MS = 1300;
+const ROLL_SETTLE_MS = 800;
 /** ...then shrink back into the top-left corner in this long (scale and move; the corner shows the dice again after this). */
 const ROLL_RETURN_MS = 700;
 /** A die in the corner (the static last-roll display) is this many px square. */
