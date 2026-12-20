@@ -250,7 +250,6 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
 
                 {board.hexes.map((h) => {
                     const isLit = lit.has(h.id);
-                    const dim = dimOthers && highlight && highlight.total !== 7 && !isLit;
                     return (
                         <g
                             key={h.id}
@@ -264,11 +263,6 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                 width={HEX_WIDTH}
                                 height={HEX_SIZE * 2}
                                 preserveAspectRatio="none"
-                            />
-                            <polygon
-                                points={polyPoints(hexCorners(h))}
-                                fill="#000"
-                                style={{ opacity: dim ? 0.6 : 0, transition: "opacity 400ms" }}
                             />
                             <polygon points={polyPoints(hexCorners(h))} fill="none" stroke="#2b2216" strokeWidth="3" />
                             {state.robber === h.id && (
@@ -1309,18 +1303,20 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </>
             )}
 
-            {/* Tumbling dice in the middle of the screen */}
+            {/* Tumbling dice on the right side of the map */}
             {bigDice && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
-                    <div className="flex items-center gap-8 rounded-3xl bg-black/55 px-10 py-8">
-                        <div className={bigDice.settled ? "" : "tm-tumble-a"}>
-                            <DieFace value={bigDice.faces[0]} size={170} />
-                        </div>
-                        <div className={bigDice.settled ? "" : "tm-tumble-b"}>
-                            <DieFace value={bigDice.faces[1]} size={170} />
+                <div className="absolute top-1/2 right-6 -translate-y-1/2 pointer-events-none z-30">
+                    <div className="flex flex-col items-center gap-5 rounded-3xl bg-black/55 px-6 py-6">
+                        <div className="flex items-center gap-4">
+                            <div className={bigDice.settled ? "" : "tm-tumble-a"}>
+                                <DieFace value={bigDice.faces[0]} size={120} />
+                            </div>
+                            <div className={bigDice.settled ? "" : "tm-tumble-b"}>
+                                <DieFace value={bigDice.faces[1]} size={120} />
+                            </div>
                         </div>
                         {bigDice.settled && (
-                            <div className={`text-9xl font-black ${bigDice.faces[0] + bigDice.faces[1] === 7 ? "text-red-400" : ""}`}>
+                            <div className={`text-8xl font-black ${bigDice.faces[0] + bigDice.faces[1] === 7 ? "text-red-400" : ""}`}>
                                 {bigDice.faces[0] + bigDice.faces[1]}
                             </div>
                         )}
