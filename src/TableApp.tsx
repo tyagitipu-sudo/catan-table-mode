@@ -433,6 +433,91 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
 /* Setup                                                               */
 /* ------------------------------------------------------------------ */
 
+/** Title screen: the first thing the table window shows. Up/Down + Enter, or click. */
+function MainMenu({
+    summary,
+    onContinue,
+    onNew,
+    onFit,
+    onLoadMap,
+    onKeys,
+    onFullscreen,
+}: {
+    summary: string | null;
+    onContinue: () => void;
+    onNew: () => void;
+    onFit: () => void;
+    onLoadMap: () => void;
+    onKeys: () => void;
+    onFullscreen: () => void;
+}) {
+    const items: { label: string; hint: string; run: () => void; primary?: boolean }[] = [
+        ...(summary ? [{ label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
+        { label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
+        ...(summary ? [{ label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit }] : []),
+        { label: "Load map file", hint: "Use a custom map from a JSON file", run: onLoadMap },
+        { label: "Keys", hint: "Every keyboard shortcut", run: onKeys },
+        { label: "Full screen", hint: "Toggle with F any time", run: onFullscreen },
+    ];
+    const [sel, setSel] = useState(0);
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.altKey) return;
+            if (e.key === "ArrowDown") setSel((i) => (i + 1) % items.length);
+            else if (e.key === "ArrowUp") setSel((i) => (i + items.length - 1) % items.length);
+            else if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                items[sel]?.run();
+            } else if (e.key === "Escape" && summary) onContinue();
+            else if (e.key === "f" || e.key === "F") onFullscreen();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    });
+
+    // A flower of seven tiles as the emblem.
+    const S = 62;
+    const W = Math.sqrt(3) * S;
+    const flower: [Terrain, number, number][] = [
+        ["desert", 0, 0],
+        ...(["wood", "brick", "wool", "wheat", "ore", "wood"] as Terrain[]).map(
+            (t, i) => [t, Math.cos((i * Math.PI) / 3) * W, Math.sin((i * Math.PI) / 3) * W] as [Terrain, number, number],
+        ),
+    ];
+
+    return (
+        <div className="fixed inset-0 z-50 bg-[radial-gradient(ellipse_at_center,#16344d,#08121b)] text-white flex items-center justify-center p-6 select-none">
+            <div className="flex items-center gap-16 max-w-5xl w-full justify-center flex-wrap">
+                <svg viewBox="-190 -190 380 380" className="w-72 h-72 shrink-0">
+                    {flower.map(([t, x, y], i) => (
+                        <image key={i} href={TILE_IMG[t]} x={x - W / 2} y={y - S} width={W} height={S * 2} preserveAspectRatio="none" />
+                    ))}
+                </svg>
+                <div className="w-full max-w-md">
+                    <div className="text-sm tracking-[0.4em] text-white/50 uppercase">Projector table</div>
+                    <h1 className="text-6xl font-black mb-8 tracking-tight">Catan</h1>
+                    <div className="flex flex-col gap-2">
+                        {items.map((it, i) => (
+                            <button
+                                key={it.label}
+                                onClick={it.run}
+                                onMouseEnter={() => setSel(i)}
+                                className={`text-left rounded-xl px-5 py-3 transition ${
+                                    sel === i ? "bg-[#ffe14d] text-black scale-[1.02]" : it.primary ? "bg-white/15" : "bg-white/5"
+                                }`}
+                            >
+                                <div className="text-xl font-bold">{it.label}</div>
+                                <div className={`text-sm ${sel === i ? "text-black/70" : "text-white/55"}`}>{it.hint}</div>
+                            </button>
+                        ))}
+                    </div>
+                    <div className="mt-6 text-sm text-white/40">Up/Down + Enter · Tab opens this menu during a game</div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 function SetupScreen({
     onStart,
     onCancel,
@@ -782,8 +867,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [loaded, setLoaded] = useState(false);
     const [view, setViewRaw] = useState<ViewPrefs>(DEFAULT_VIEW);
     const [mode, setMode] = useState<Mode>("play");
-    // Projection mapping: M turns it on; 1-4 pick a corner, 0 moves everything.
+    // Projection mapping: J turns it on; 1-4 pick a corner, 0 moves everything.
     const [mapping, setMapping] = useState(false);
+    // The main menu is the first thing the table window shows.
+    const [menu, setMenu] = useState(true);
     const [mapSel, setMapSel] = useState(0);
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
     const dragPin = useRef<number | null>(null);
@@ -1146,10 +1233,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         const onKey = (e: KeyboardEvent) => {
             if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
             const s = stateRef.current;
-            if (!s || setup) return;
+            if (!s || setup || menu) return;
             const k = e.key;
             if (e.altKey) return; // leave Alt+F4 and friends to the system
-            if (k === "m" || k === "M") {
+            if (k === "j" || k === "J") {
                 setMapping((on) => !on);
                 return;
             }
@@ -1212,6 +1299,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 }
             }
 
+            if (k === "Tab") {
+                e.preventDefault();
+                return setMenu(true);
+            }
             if (k === "f" || k === "F") return toggleFullscreen();
             if (k === "[") return setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }));
             if (k === "]") return setView((v) => ({ ...v, zoom: Math.min(1.6, +(v.zoom + 0.05).toFixed(2)) }));
@@ -1304,6 +1395,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         return () => window.removeEventListener("keydown", onKey);
     }, [
         setup,
+        menu,
         projector,
         mapping,
         mapSel,
@@ -1334,6 +1426,32 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
     if (!loaded) {
         return <div className="fixed inset-0 bg-black" />;
+    }
+
+    if (!projector && menu) {
+        return (
+            <>
+                {mapFileInput}
+                <MainMenu
+                    summary={state ? `${state.players.length} players · ${state.board.mapName}` : null}
+                    onContinue={() => setMenu(false)}
+                    onNew={() => {
+                        setMenu(false);
+                        setSetup(true);
+                    }}
+                    onFit={() => {
+                        setMenu(false);
+                        setMapping(true);
+                    }}
+                    onLoadMap={openMapFile}
+                    onKeys={() => {
+                        setMenu(false);
+                        setShowHelp(true);
+                    }}
+                    onFullscreen={toggleFullscreen}
+                />
+            </>
+        );
     }
 
     if (!projector && (setup || !state)) {
@@ -1477,7 +1595,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     <div className="absolute z-50 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/75 px-5 py-3 text-center text-lg pointer-events-none">
                         <div className="font-bold">Fit the map to the table</div>
                         <div>1-4 pick a corner (or drag it) &middot; 0 moves everything</div>
-                        <div>Arrows nudge (Shift = bigger) &middot; [ ] size &middot; O rotate &middot; R reset &middot; M or Enter done</div>
+                        <div>Arrows nudge (Shift = bigger) &middot; [ ] size &middot; O rotate &middot; R reset &middot; J or Enter done</div>
                     </div>
                 </>
             )}
@@ -1699,6 +1817,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     </button>
                     <button onClick={() => setShowHelp(true)} className="px-3 py-2 rounded-lg bg-white/10">
                         Keys (?)
+                    </button>
+                    <button onClick={() => setMenu(true)} className="px-3 py-2 rounded-lg bg-white/10" title="Tab">
+                        Menu
+                    </button>
+                    <button onClick={() => setMapping(true)} className="px-3 py-2 rounded-lg bg-white/10" title="J">
+                        Fit to table
                     </button>
                     <span className="w-full h-px bg-white/15 my-1" />
                     <button onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.5, +(v.zoom - 0.05).toFixed(2)) }))} className="w-9 h-9 rounded-lg bg-white/10" title="Smaller ([)">
