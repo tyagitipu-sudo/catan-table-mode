@@ -457,7 +457,7 @@ function MainMenu({
     const items: { label: string; hint: string; run: () => void; primary?: boolean }[] = [
         ...(summary ? [{ label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
         { label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
-        ...(summary ? [{ label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit }] : []),
+        { label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit },
         ...(summary
             ? [
                   {
@@ -540,11 +540,13 @@ function MainMenu({
 function SetupScreen({
     onStart,
     onCancel,
+    onMenu,
     customMap,
     onLoadMap,
 }: {
     onStart: (p: TablePlayer[], map: MapDef) => void;
     onCancel?: () => void;
+    onMenu: () => void;
     customMap: MapDef | null;
     onLoadMap: () => void;
 }) {
@@ -676,6 +678,9 @@ function SetupScreen({
                             Back to current game
                         </button>
                     )}
+                    <button onClick={onMenu} className="px-5 py-3 rounded-xl bg-white/10 font-semibold">
+                        Main menu
+                    </button>
                 </div>
                 <p className="text-xs opacity-50 mt-6">
                     Terrain tiles: Kenney Hexagon Pack (CC0). Resource icons: Twemoji by Twitter, Inc. and
@@ -922,7 +927,7 @@ function loadCustomMap(): MapDef | null {
 export default function TableApp({ projector, ready, projectorUrl, sounds }: TableAppProps) {
     const viewKey = `${VIEW_KEY}.${projector ? "projector" : "main"}`;
 
-    const [state, setStateRaw] = useState<TableState | null>(null);
+    const [realState, setStateRaw] = useState<TableState | null>(null);
     const [loaded, setLoaded] = useState(false);
     const [view, setViewRaw] = useState<ViewPrefs>(DEFAULT_VIEW);
     const [mode, setMode] = useState<Mode>("play");
@@ -933,6 +938,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const [mapSel, setMapSel] = useState(0);
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
     const dragPin = useRef<number | null>(null);
+    // "Fit to table" works with no game running: it shows a sample board to line up.
+    const previewGame = useMemo(() => newGame(defaultPlayers(4)), []);
+    const previewOnly = mapping && !realState;
+    const state = realState ?? (mapping ? previewGame : null);
     useEffect(() => {
         const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
         window.addEventListener("resize", onResize);
@@ -1297,6 +1306,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (e.altKey) return; // leave Alt+F4 and friends to the system
             if (k === "j" || k === "J") {
                 setMapping((on) => !on);
+                if (mapping && previewOnly) setMenu(true);
                 return;
             }
             if (mapping) {
@@ -1315,7 +1325,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 }
                 if (/^[0-4]$/.test(k)) return setMapSel(Number(k));
                 if (k === "r" || k === "R") return setView((v) => ({ ...v, pins: NO_PINS }));
-                if (k === "Escape" || k === "Enter") return setMapping(false);
+                if (k === "Escape" || k === "Enter") {
+                    setMapping(false);
+                    if (previewOnly) setMenu(true);
+                    return;
+                }
+                if (previewOnly) return; // the sample board is not a game: no rolls or edits
             }
             if (showHelp && !projector) {
                 setShowHelp(false);
@@ -1457,6 +1472,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         menu,
         projector,
         mapping,
+        previewOnly,
         mapSel,
         mode,
         typed,
@@ -1527,6 +1543,10 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 {mapFileInput}
                 <SetupScreen
                     onCancel={state ? () => setSetup(false) : undefined}
+                    onMenu={() => {
+                        setSetup(false);
+                        setMenu(true);
+                    }}
                     customMap={customMap}
                     onLoadMap={openMapFile}
                     onStart={(players, map) => {
