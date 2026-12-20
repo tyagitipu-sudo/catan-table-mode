@@ -20,6 +20,7 @@ import {
     cycleBuilding,
     defaultPlayers,
     gameStarted,
+    generateBoard,
     hexCorners,
     hexLabel,
     matchRobberCode,
@@ -439,7 +440,6 @@ function MainMenu({
     onContinue,
     onNew,
     onFit,
-    onLoadMap,
     onKeys,
     onFullscreen,
 }: {
@@ -447,7 +447,6 @@ function MainMenu({
     onContinue: () => void;
     onNew: () => void;
     onFit: () => void;
-    onLoadMap: () => void;
     onKeys: () => void;
     onFullscreen: () => void;
 }) {
@@ -455,7 +454,6 @@ function MainMenu({
         ...(summary ? [{ label: "Continue game", hint: summary, run: onContinue, primary: true }] : []),
         { label: "New game", hint: "Pick players, colours and a map", run: onNew, primary: !summary },
         ...(summary ? [{ label: "Fit to table", hint: "Line the map up with the table (projection mapping)", run: onFit }] : []),
-        { label: "Load map file", hint: "Use a custom map from a JSON file", run: onLoadMap },
         { label: "Keys", hint: "Every keyboard shortcut", run: onKeys },
         { label: "Full screen", hint: "Toggle with F any time", run: onFullscreen },
     ];
@@ -541,6 +539,19 @@ function SetupScreen({
         return premadeMap(choice) ?? autoMap;
     };
 
+    // Sample deal of the chosen map, drawn small on the right. The real board is dealt on Start.
+    const [reshuffle, setReshuffle] = useState(0);
+    const preview = useMemo(
+        () => generateBoard(chosenMap()),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [choice, autoMap.id, customMap, reshuffle],
+    );
+    const previewBox = useMemo(() => {
+        let r = 0;
+        for (const p of [...preview.hexes, ...preview.sea]) r = Math.max(r, Math.abs(p.x) + HEX_WIDTH / 2, Math.abs(p.y) + HEX_SIZE);
+        return r + 10;
+    }, [preview]);
+
     const start = () => {
         const players = Array.from({ length: count }).map((_, i) => ({
             name: names[i].trim() || PIECE_COLORS[colors[i]].name,
@@ -551,7 +562,8 @@ function SetupScreen({
 
     return (
         <div className="fixed inset-0 z-50 overflow-auto bg-[#0d1b26] text-white flex items-start justify-center p-6">
-            <div className="w-full max-w-xl rounded-2xl bg-[#13283a] p-6 shadow-2xl">
+            <div className="w-full max-w-5xl flex gap-6 items-start">
+            <div className="w-full max-w-xl shrink-0 rounded-2xl bg-[#13283a] p-6 shadow-2xl">
                 <h1 className="text-3xl font-bold mb-1">Table mode</h1>
                 <p className="opacity-80 mb-5">
                     Project the board on the table and play with real cards and pieces. Roll here, and the
@@ -632,9 +644,6 @@ function SetupScreen({
                             <option value="custom" className="text-black">Custom: {customMap.name}</option>
                         )}
                     </select>
-                    <button onClick={onLoadMap} className="px-3 py-2 rounded-lg bg-white/10 text-sm">
-                        Load map file…
-                    </button>
                 </div>
 
                 <div className="flex gap-3">
@@ -651,6 +660,35 @@ function SetupScreen({
                     Terrain tiles: Kenney Hexagon Pack (CC0). Resource icons: Twemoji by Twitter, Inc. and
                     contributors (CC BY 4.0). Sounds: earshot by Leon Lin (MIT).
                 </p>
+            </div>
+            <div className="hidden md:flex flex-1 sticky top-6 flex-col items-center rounded-2xl bg-[#13283a] p-4 shadow-2xl">
+                <div className="font-semibold mb-2">{chosenMap().name}</div>
+                <svg viewBox={`${-previewBox} ${-previewBox} ${previewBox * 2} ${previewBox * 2}`} className="w-full max-h-[70vh]">
+                    {preview.sea.map((p, i) => (
+                        <polygon key={`s${i}`} points={polyPoints(hexCorners(p, HEX_SIZE * 1.01))} fill="#174a73" />
+                    ))}
+                    {preview.hexes.map((h) => (
+                        <g key={h.id}>
+                            <image href={TILE_IMG[h.terrain]} x={h.x - HEX_WIDTH / 2} y={h.y - HEX_SIZE} width={HEX_WIDTH} height={HEX_SIZE * 2} preserveAspectRatio="none" />
+                            <polygon points={polyPoints(hexCorners(h))} fill="none" stroke="#2b2216" strokeWidth="3" />
+                            {h.number !== null && (
+                                <g transform={`translate(${h.x},${h.y})`}>
+                                    <circle r={HEX_SIZE * 0.28} fill="#f6eedb" stroke="#5c4523" strokeWidth="3" />
+                                    <text y="12" textAnchor="middle" fontSize="36" fontWeight="800" fill={h.number === 6 || h.number === 8 ? "#c0161f" : "#1b1b1b"}>
+                                        {h.number}
+                                    </text>
+                                </g>
+                            )}
+                        </g>
+                    ))}
+                </svg>
+                <div className="flex items-center gap-3 mt-2 text-sm opacity-70">
+                    <span>Sample deal: the real board is dealt on Start.</span>
+                    <button onClick={() => setReshuffle((n) => n + 1)} className="px-3 py-1 rounded-lg bg-white/10">
+                        Shuffle
+                    </button>
+                </div>
+            </div>
             </div>
         </div>
     );
@@ -1443,7 +1481,6 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         setMenu(false);
                         setMapping(true);
                     }}
-                    onLoadMap={openMapFile}
                     onKeys={() => {
                         setMenu(false);
                         setShowHelp(true);
