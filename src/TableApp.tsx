@@ -255,13 +255,13 @@ const BUILD_COST_ORDER: SpendKind[] = ["road", "settlement", "city", "devcard"];
 
 const BuildCosts = memo(function BuildCosts() {
     return (
-        <div className="rounded-2xl bg-black/70 px-4 py-2 text-xl leading-snug">
+        <div className="rounded-3xl bg-black/70 px-6 py-3 text-[30px] leading-snug">
             <table>
                 <tbody>
                     {BUILD_COST_ORDER.map((k) => (
                         <tr key={k}>
-                            <td className="pr-4 py-0.5 font-semibold whitespace-nowrap">{SPEND_LABEL[k]}</td>
-                            <td className="py-0.5 whitespace-nowrap tracking-wider">
+                            <td className="pr-6 py-[3px] font-semibold whitespace-nowrap">{SPEND_LABEL[k]}</td>
+                            <td className="py-[3px] whitespace-nowrap tracking-wider">
                                 {RESOURCES.flatMap((r) =>
                                     Array.from({ length: COSTS[k][r] || 0 }, (_, i) => (
                                         <span key={r + i} title={RESOURCE_LABEL[r]}>
