@@ -255,25 +255,22 @@ const BUILD_COST_ORDER: SpendKind[] = ["road", "settlement", "city", "devcard"];
 
 const BuildCosts = memo(function BuildCosts() {
     return (
-        <div className="rounded-[32px] bg-black/70 px-8 py-4 text-[40px] leading-snug">
-            <table>
-                <tbody>
-                    {BUILD_COST_ORDER.map((k) => (
-                        <tr key={k}>
-                            <td className="pr-8 py-[4px] font-semibold whitespace-nowrap">{SPEND_LABEL[k]}</td>
-                            <td className="py-[4px] whitespace-nowrap tracking-wider">
-                                {RESOURCES.flatMap((r) =>
-                                    Array.from({ length: COSTS[k][r] || 0 }, (_, i) => (
-                                        <span key={r + i} title={RESOURCE_LABEL[r]}>
-                                            {RES_EMOJI[r]}
-                                        </span>
-                                    )),
-                                )}
-                            </td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
+        // Stacked (name above its icons) so the card grows upward, not sideways into the map.
+        <div className="rounded-2xl bg-black/70 px-4 py-2 text-[30px] leading-tight flex flex-col gap-2">
+            {BUILD_COST_ORDER.map((k) => (
+                <div key={k}>
+                    <div className="font-semibold whitespace-nowrap">{SPEND_LABEL[k]}</div>
+                    <div className="whitespace-nowrap tracking-wider">
+                        {RESOURCES.flatMap((r) =>
+                            Array.from({ length: COSTS[k][r] || 0 }, (_, i) => (
+                                <span key={r + i} title={RESOURCE_LABEL[r]}>
+                                    {RES_EMOJI[r]}
+                                </span>
+                            )),
+                        )}
+                    </div>
+                </div>
+            ))}
         </div>
     );
 });
