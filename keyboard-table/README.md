@@ -23,6 +23,7 @@ just open `catan-table.html` in Chrome or Edge.
 | --- | --- |
 | Space | Roll the dice: two dice tumble with a rolling sound, then every hex with that number pulses for a few seconds |
 | 2-12 then Enter | Record a real dice roll instead |
+| S | Before the first roll: everyone rolls for who places first settlements (ties re-roll); the board shows the placement order. S or Esc cancels |
 | U (or Ctrl+Z) | Undo the last roll |
 | ← → | Change whose roll is next |
 | R | Move the robber without a 7 (Knight card) |

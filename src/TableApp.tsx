@@ -20,6 +20,12 @@ import {
     SPEND_LABEL,
     COSTS,
     applyRoll,
+    cancelPlacement,
+    lastPlacementRoll,
+    placementRoll,
+    placementStatus,
+    startPlacement,
+    undoPlacementRoll,
     boardSizeForPlayers,
     cycleBuilding,
     defaultPlayers,
@@ -252,6 +258,66 @@ function DieFace({ value, size = CORNER_DIE_PX }: { value: number; size?: number
 
 /** Build costs, always shown in the bottom-right corner: each item with one icon per resource card it takes. */
 const BUILD_COST_ORDER: SpendKind[] = ["road", "settlement", "city", "devcard"];
+
+/** True while the placement order is still being rolled (before the game's first roll). */
+function placementOpen(s: TableState): boolean {
+    return !!s.placement && !gameStarted(s) && placementStatus(s.players.length, s.placement).next !== null;
+}
+
+/** The start-of-game roll for who places first: everyone's rolls, then the settlement placement order.
+ *  `hideId` hides a roll whose dice are still tumbling (its id), so the panel never gives the result away early. */
+function PlacementPanel({ state, hideId }: { state: TableState; hideId: number | null }) {
+    const p = state.placement;
+    if (!p) return null;
+    const rolls = p.rolls.filter((r) => r.id !== hideId);
+    const st = placementStatus(state.players.length, { ...p, rolls });
+    const chip = (i: number) => {
+        const pl = state.players[i];
+        return (
+            <span key={i} className="inline-block rounded-lg px-2 font-semibold" style={{ background: pl.color, color: textColorOn(pl.color) }}>
+                {pl.name}
+            </span>
+        );
+    };
+    const names = (ids: number[]) => ids.map((i) => state.players[i].name).join(" and ");
+    return (
+        <div className="rounded-2xl bg-black/80 px-5 py-3 text-2xl max-w-[46vw] flex flex-col gap-2">
+            <div className="text-lg uppercase tracking-widest opacity-70">Who places first</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {state.players.map((_, i) => (
+                    <span key={i} className="whitespace-nowrap">
+                        {chip(i)}{" "}
+                        {st.rounds.map((r) => r[i]).filter((t) => t !== undefined).join(" · ") || "–"}
+                    </span>
+                ))}
+            </div>
+            {st.order ? (
+                <>
+                    <div className="font-bold">{state.players[st.order[0]].name} places first and rolls first.</div>
+                    <div className="flex flex-wrap items-center gap-1">
+                        <span className="opacity-70 mr-1">Round 1:</span>
+                        {st.order.map((i, n) => (
+                            <span key={n}>{n > 0 && "→ "}{chip(i)}</span>
+                        ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                        <span className="opacity-70 mr-1">Round 2:</span>
+                        {[...st.order].reverse().map((i, n) => (
+                            <span key={n}>{n > 0 && "→ "}{chip(i)}</span>
+                        ))}
+                    </div>
+                </>
+            ) : (
+                <>
+                    {st.tie && (
+                        <div className="text-yellow-300">Tie at {st.tie.total}: {names(st.tie.players)} roll again.</div>
+                    )}
+                    {st.next !== null && <div>{chip(st.next)} rolls next (Space, or type a real roll + Enter)</div>}
+                </>
+            )}
+        </div>
+    );
+}
 
 const BuildCosts = memo(function BuildCosts() {
     return (
@@ -1083,6 +1149,7 @@ function LogPanel({
 const KEY_HELP: [string, string][] = [
     ["Space", "Roll the dice"],
     ["2-12 then Enter", "Record a real dice roll instead"],
+    ["S", "Before the first roll: everyone rolls for who places first (ties re-roll); shows the placement order"],
     ["U or Ctrl+Z", "Undo the last roll"],
     ["← →", "Change whose roll is next"],
     ["R", "Move the robber (Knight card); a 7 does this on its own"],
@@ -1373,7 +1440,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     // Dice animation + highlight whenever a new roll shows up (here or from the other window).
     // The result is already decided and saved; this is only the show. The dice are a physics sim (src/diceSim.ts)
     // played back in one rAF loop that writes each die's CSS transform directly (no React state per frame).
-    const latest = state ? lastRoll(state) : null;
+    // Production rolls, or before the first of them, the start-of-game placement rolls (same dice show, no production).
+    const latestRoll = state ? lastRoll(state) : null;
+    const latestPlace = state && !latestRoll ? lastPlacementRoll(state) : null;
+    const latest = latestRoll ?? latestPlace;
+    const latestIsPlacement = !latestRoll && !!latestPlace;
     const dieEls = useRef<(HTMLDivElement | null)[]>([null, null]);
     // Each die's tumble spin (deg/s per cube axis), written by the roll loop from the sim's angular velocity.
     // The objects stay the same; DieCube reads them every frame.
@@ -1394,13 +1465,16 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         const reveal = () => {
             setShownRollId(latest.id);
             setSideTotal(latest.total);
+            if (latestIsPlacement) return; // placement order roll: nothing lights up, a 7 is just a number
             setDimOthers(true);
             if (latest.total === 7) {
                 playSound(sounds.robber);
                 setSevenBanner(true);
             }
         };
-        if (!final) {
+        // An older placement roll coming back (the game's first roll was undone) is shown without a new tumble.
+        const replayed = latestIsPlacement && shownRollId !== null && latest.id < shownRollId;
+        if (!final || replayed) {
             // Real dice typed in: no animation, show the result now.
             setBigDice(null);
             reveal();
@@ -1547,7 +1621,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         }
     }, [robberActive]);
 
-    const shown = latest && latest.id === shownRollId ? latest : null;
+    const shown = latestRoll && latestRoll.id === shownRollId ? latestRoll : null;
 
     // Auto-hide controls so the projector shows only the map.
     const poke = useCallback(() => {
@@ -1573,6 +1647,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             return;
         }
         const d = rollDice();
+        if (placementOpen(s)) return setState(placementRoll(s, d[0] + d[1], d));
         setState(applyRoll(s, d[0] + d[1], d));
     }, [bigDice, setState, say]);
 
@@ -1584,6 +1659,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 say("Place the robber first: type its hex, like 6W.");
                 return;
             }
+            if (placementOpen(s)) return setState(placementRoll(s, total, null));
             setState(applyRoll(s, total, null));
         },
         [setState, say],
@@ -1592,6 +1668,14 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const undo = useCallback(() => {
         const s = stateRef.current;
         if (!s) return;
+        if (!lastRoll(s) && s.placement) {
+            if (s.placement.rolls.length === 0) {
+                setState(cancelPlacement(s));
+                return say("Placement roll cancelled.");
+            }
+            setState(undoPlacementRoll(s));
+            return say("Last placement roll undone.");
+        }
         if (!lastRoll(s)) return say("Nothing to undo.");
         setState(undoLastRoll(s));
         setMode("play");
@@ -1853,6 +1937,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (k === "h" || k === "H") return setView((v) => ({ ...v, hud: !v.hud }));
             if (projector) return;
             if (k === "?" || k === "/") return setShowHelp(true);
+            if (k === "Escape" && placementOpen(s)) {
+                setTyped("");
+                setState(cancelPlacement(s));
+                return say("Placement roll cancelled.");
+            }
             if (k === "Escape") {
                 setTyped("");
                 setMode("play");
@@ -1916,7 +2005,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (K === "P") {
                 const count = s.players.length >= 6 ? 3 : s.players.length + 1;
                 if (confirmed("P", `change to ${count} players`)) {
-                    const next = withPlayerCount(s, count);
+                    const next = cancelPlacement(withPlayerCount(s, count));
                     const resized = next.board !== s.board;
                     if (resized) {
                         freshBoard(next, `${count} players: ${next.board.mapName}.`);
@@ -1927,9 +2016,20 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 }
                 return;
             }
+            if (K === "S") {
+                if (gameStarted(s)) return say("Who places first is rolled before the game's first roll.");
+                if (s.placement) {
+                    setState(cancelPlacement(s));
+                    return say("Placement roll cancelled.");
+                }
+                setState(startPlacement(s));
+                return say("Roll for who places first: each player rolls in turn with Space. Highest goes first.");
+            }
             if (K === "G") return setSetup(true);
             if (K === "T") return setMode((m) => (m === "pieces" ? "play" : "pieces"));
             if (K === "L") return setShowLog((x) => !x);
+            if ((k === "ArrowRight" || k === "ArrowLeft") && placementOpen(s))
+                return say("The placement roll goes in turn order. U undoes a roll, Esc cancels.");
             if (k === "ArrowRight") return setState({ ...s, nextRoller: (s.nextRoller + 1) % s.players.length });
             if (k === "ArrowLeft")
                 return setState({ ...s, nextRoller: (s.nextRoller + s.players.length - 1) % s.players.length });
@@ -2219,6 +2319,13 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         ) : null}
                     </div>
 
+                    {/* Placement order roll, top middle, until the game's first roll */}
+                    {state.placement && !latestRoll && (
+                        <div className="absolute top-4 left-1/2 -translate-x-1/2 pointer-events-none z-20">
+                            <PlacementPanel state={state} hideId={latestPlace && latestPlace.id !== shownRollId ? latestPlace.id : null} />
+                        </div>
+                    )}
+
                     {/* Whose roll is next, top right */}
                     <div className="absolute top-4 right-4 text-right pointer-events-none">
                         {shown && lastRoller && (
@@ -2226,15 +2333,18 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                                 {lastRoller.name} rolled {shown.total}
                             </div>
                         )}
-                        <div className="text-2xl font-bold">
-                            Next roll:{" "}
-                            <span
-                                className="px-3 py-0.5 rounded-lg"
-                                style={{ background: roller?.color, color: roller ? textColorOn(roller.color) : undefined }}
-                            >
-                                {roller?.name}
-                            </span>
-                        </div>
+                        {/* Hidden while the placement order is rolled (its panel says who rolls), until the result shows */}
+                        {!(state.placement && !latestRoll && (placementOpen(state) || (latestPlace && latestPlace.id !== shownRollId))) && (
+                            <div className="text-2xl font-bold">
+                                Next roll:{" "}
+                                <span
+                                    className="px-3 py-0.5 rounded-lg"
+                                    style={{ background: roller?.color, color: roller ? textColorOn(roller.color) : undefined }}
+                                >
+                                    {roller?.name}
+                                </span>
+                            </div>
+                        )}
                     </div>
 
                 </>
@@ -2339,7 +2449,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
             {hint && !projector && !notice && !robberActive && (
                 <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-xl bg-black/70 px-5 py-2 text-xl text-center whitespace-nowrap pointer-events-none">
-                    {state.players.length} players · {state.board.mapName} · Space rolls · ? shows all keys
+                    {state.players.length} players · {state.board.mapName} · Space rolls
+                    {!gameStarted(state) && !state.placement && " · S rolls for who places first"} · ? shows all keys
                     {state.fog && Object.keys(state.fog).length > 0 && ` · Fog: ${Object.keys(state.fog).length} hidden, V reveals`}
                 </div>
             )}

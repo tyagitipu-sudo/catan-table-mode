@@ -22,6 +22,12 @@ import {
     production,
     totals,
     undoLastRoll,
+    startPlacement,
+    placementRoll,
+    placementStatus,
+    undoPlacementRoll,
+    cancelPlacement,
+    lastPlacementRoll,
     type TablePlayer,
 } from "./model.ts";
 
@@ -380,4 +386,54 @@ test("placing a settlement lifts the fog from the hexes around that corner", () 
     const after = cycleBuilding(g, v, 0);
     for (const h of touching) assert.equal(after.fog![h], undefined);
     assert.ok(Object.keys(after.fog!).length < Object.keys(g.fog!).length);
+});
+
+test("placement roll: highest goes first, order runs clockwise from the winner", () => {
+    let g = startPlacement(newGame(players, "standard", seeded(3)));
+    g = placementRoll(g, 6, [3, 3]); // A
+    g = placementRoll(g, 11, [5, 6]); // B
+    assert.equal(placementStatus(3, g.placement!).next, 2);
+    g = placementRoll(g, 4, null); // C, typed in
+    const st = placementStatus(3, g.placement!);
+    assert.equal(st.next, null);
+    assert.deepEqual(st.order, [1, 2, 0]);
+    assert.equal(g.nextRoller, 1); // the winner rolls first in the game
+    assert.equal(placementRoll(g, 8, null), g); // no more rolls once decided
+    assert.equal(lastPlacementRoll(g)!.total, 4);
+    // The first real roll ends the placement display.
+    g = applyRoll(g, 8, [4, 4]);
+    assert.equal(lastPlacementRoll(g), null);
+    assert.equal(g.log[0].kind === "roll" && g.log[0].roller, 1);
+});
+
+test("placement roll: a tie at the top re-rolls only the tied players", () => {
+    let g = startPlacement(newGame(players, "standard", seeded(3)));
+    g = placementRoll(g, 9, null); // A
+    g = placementRoll(g, 5, null); // B
+    g = placementRoll(g, 9, null); // C
+    let st = placementStatus(3, g.placement!);
+    assert.deepEqual(st.tie, { players: [0, 2], total: 9 });
+    assert.deepEqual(st.contenders, [0, 2]);
+    assert.equal(st.next, 0);
+    g = placementRoll(g, 7, null); // A again
+    assert.equal(placementStatus(3, g.placement!).next, 2);
+    g = placementRoll(g, 10, null); // C again
+    st = placementStatus(3, g.placement!);
+    assert.deepEqual(st.order, [2, 0, 1]);
+    assert.equal(g.nextRoller, 2);
+    // Undo goes back into the tie-break, and the next-roller pointer returns to the start.
+    g = undoPlacementRoll(g);
+    st = placementStatus(3, g.placement!);
+    assert.equal(st.order, null);
+    assert.equal(st.next, 2);
+    assert.equal(g.nextRoller, 0);
+    assert.equal(cancelPlacement(g).placement, undefined);
+});
+
+test("placement roll starts with the next roller and cannot start once the game has begun", () => {
+    const g0 = { ...newGame(players, "standard", seeded(3)), nextRoller: 2 };
+    const g = startPlacement(g0);
+    assert.equal(placementStatus(3, g.placement!).next, 2);
+    const started = applyRoll(g0, 5, null);
+    assert.equal(startPlacement(started), started);
 });

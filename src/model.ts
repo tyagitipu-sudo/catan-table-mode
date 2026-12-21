@@ -115,11 +115,111 @@ export interface TableState {
     /** True after a 7 until the robber is moved. */
     robberPending: boolean;
     nextId: number;
+    /** Start-of-game roll for who places first (absent when not in use). */
+    placement?: Placement;
     /**
      * Fog of war: hexes still hidden, hex id -> the letter written on the fog.
      * Absent means no fog; an empty object means everything has been revealed.
      */
     fog?: Record<number, string>;
+}
+
+export interface PlacementRoll {
+    /** Unique id from TableState.nextId (shared with the log), so the dice animation can tell rolls apart. */
+    id: number;
+    player: number;
+    /** Null for a hand-entered total. */
+    dice: [number, number] | null;
+    total: number;
+}
+
+/** The start-of-game roll for placement order. Everything else is derived by placementStatus. */
+export interface Placement {
+    /** The player who rolls first (turn order goes on from there). */
+    start: number;
+    rolls: PlacementRoll[];
+}
+
+export interface PlacementStatus {
+    /** 0 for the first round; 1, 2... for tie-break re-rolls. */
+    round: number;
+    /** Who rolls in the current round, in order. */
+    contenders: number[];
+    /** The player to roll next, or null once the order is decided. */
+    next: number | null;
+    /** Each round's rolls so far: player -> total. */
+    rounds: Record<number, number>[];
+    /** When the last full round tied at the top: the tied players and their total. */
+    tie: { players: number[]; total: number } | null;
+    /** Placement order for the first settlements (clockwise from the winner), once decided. The second round is this reversed. */
+    order: number[] | null;
+}
+
+/** Replays the placement rolls: each round every contender rolls once; ties at the top re-roll among themselves. */
+export function placementStatus(playerCount: number, p: Placement): PlacementStatus {
+    const clockwise = (from: number) => Array.from({ length: playerCount }, (_, i) => (from + i) % playerCount);
+    let contenders = clockwise(p.start);
+    const rounds: Record<number, number>[] = [{}];
+    let tie: PlacementStatus["tie"] = null;
+    let at = 0;
+    for (const r of p.rolls) {
+        rounds[rounds.length - 1][r.player] = r.total;
+        at++;
+        if (at < contenders.length) continue;
+        // Round complete.
+        const round = rounds[rounds.length - 1];
+        const best = Math.max(...contenders.map((c) => round[c]));
+        const top = contenders.filter((c) => round[c] === best);
+        if (top.length === 1) {
+            return { round: rounds.length - 1, contenders, next: null, rounds, tie, order: clockwise(top[0]) };
+        }
+        tie = { players: top, total: best };
+        contenders = top;
+        rounds.push({});
+        at = 0;
+    }
+    return { round: rounds.length - 1, contenders, next: contenders[at], rounds, tie, order: null };
+}
+
+/** Starts the placement roll. Only before the game's first roll; begins with the player whose roll is next. */
+export function startPlacement(state: TableState): TableState {
+    if (gameStarted(state)) return state;
+    return { ...state, placement: { start: state.nextRoller, rolls: [] } };
+}
+
+export function cancelPlacement(state: TableState): TableState {
+    const { placement: _drop, ...rest } = state;
+    return rest;
+}
+
+/** Records the next placement roll. Once the order is decided, the winner becomes the first to roll in the game. */
+export function placementRoll(state: TableState, total: number, dice: [number, number] | null): TableState {
+    const p = state.placement;
+    if (!p || total < 2 || total > 12) return state;
+    const before = placementStatus(state.players.length, p);
+    if (before.next === null) return state;
+    const placement: Placement = { ...p, rolls: [...p.rolls, { id: state.nextId, player: before.next, dice, total }] };
+    const after = placementStatus(state.players.length, placement);
+    return {
+        ...state,
+        placement,
+        nextId: state.nextId + 1,
+        nextRoller: after.order ? after.order[0] : state.nextRoller,
+    };
+}
+
+/** Removes the newest placement roll (the roll order pointer goes back to where it was). */
+export function undoPlacementRoll(state: TableState): TableState {
+    const p = state.placement;
+    if (!p || p.rolls.length === 0) return state;
+    return { ...state, placement: { ...p, rolls: p.rolls.slice(0, -1) }, nextRoller: p.start };
+}
+
+/** The newest placement roll, while placement is shown (before the game's first roll). */
+export function lastPlacementRoll(state: TableState): PlacementRoll | null {
+    const p = state.placement;
+    if (!p || gameStarted(state) || p.rolls.length === 0) return null;
+    return p.rolls[p.rolls.length - 1];
 }
 
 export const COSTS: Record<SpendKind, Partial<Record<Resource, number>>> = {
