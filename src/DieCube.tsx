@@ -145,7 +145,7 @@ export const DieCube = memo(function DieCube({
     }, [settled, spin]);
 
     // Settled: from the current angles, with the current spin as the starting speed, ease (zero speed at the end)
-    // onto the face. A face is shown by two orientations, 180 degrees apart on both axes; take the nearer one
+    // onto the face. A face is shown by two orientations, 180 degrees apart in the screen plane; take the nearer one
     // forward. The ease lasts CUBE_SETTLE_MS, or longer if the move is long, so it never peaks above SETTLE_PEAK_DEG_S.
     useEffect(() => {
         if (!settled) return;
@@ -160,7 +160,9 @@ export const DieCube = memo(function DieCube({
             return { toX, toY, dist: Math.hypot(toX - from.x, toY - from.y) };
         };
         const a = plan(rest[0], rest[1]);
-        const b = plan(rest[0] + 180, rest[1] + 180);
+        // The same face turned 180 degrees in the screen plane: rotateZ(180) * Rx(a) * Ry(b) = Rx(180 - a) * Ry(180 + b).
+        // (Not (a + 180, b + 180): for faces 2 and 5 that turns the opposite face to the viewer.)
+        const b = plan(180 - rest[0], rest[1] + 180);
         const { toX, toY, dist } = a.dist <= b.dist ? a : b;
         const dx = toX - from.x;
         const dy = toY - from.y;
