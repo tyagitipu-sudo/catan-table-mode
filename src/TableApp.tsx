@@ -18,6 +18,7 @@ import {
     RESOURCES,
     RESOURCE_LABEL,
     SPEND_LABEL,
+    COSTS,
     applyRoll,
     boardSizeForPlayers,
     cycleBuilding,
@@ -249,6 +250,34 @@ function DieFace({ value, size = CORNER_DIE_PX }: { value: number; size?: number
     );
 }
 
+/** Build costs, always shown in the bottom-right corner: each item with one icon per resource card it takes. */
+const BUILD_COST_ORDER: SpendKind[] = ["road", "settlement", "city", "devcard"];
+
+const BuildCosts = memo(function BuildCosts() {
+    return (
+        <div className="rounded-2xl bg-black/70 px-4 py-2 text-xl leading-snug">
+            <table>
+                <tbody>
+                    {BUILD_COST_ORDER.map((k) => (
+                        <tr key={k}>
+                            <td className="pr-4 py-0.5 font-semibold whitespace-nowrap">{SPEND_LABEL[k]}</td>
+                            <td className="py-0.5 whitespace-nowrap tracking-wider">
+                                {RESOURCES.flatMap((r) =>
+                                    Array.from({ length: COSTS[k][r] || 0 }, (_, i) => (
+                                        <span key={r + i} title={RESOURCE_LABEL[r]}>
+                                            {RES_EMOJI[r]}
+                                        </span>
+                                    )),
+                                )}
+                            </td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+});
+
 function GainChips({ gains, players }: { gains: Gains; players: TablePlayer[] }) {
     const rows = Object.entries(gains).filter(([, g]) =>
         Object.values(g).some((n) => (n || 0) > 0),
@@ -409,6 +438,18 @@ const BoardSvg = memo(function BoardSvg({ state, view, highlight, dimOthers, mod
                                         style={{ mixBlendMode: "screen" }}
                                     />
                                 </g>
+                            )}
+                            {isLit && (
+                                // Steady red outline on the hexes this roll lit, until the next roll. Drawn just
+                                // inside the edge so the neighbouring tiles (drawn later) do not cover it.
+                                <polygon
+                                    points={polyPoints(hexCorners(h, HEX_SIZE * 0.94))}
+                                    fill="none"
+                                    stroke="#ff2a2a"
+                                    strokeWidth="9"
+                                    strokeLinejoin="round"
+                                    pointerEvents="none"
+                                />
                             )}
                             {candidates.includes(h.id) && (
                                 <g className="tm-flash" pointerEvents="none">
@@ -2199,16 +2240,18 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         </div>
                     </div>
 
-                    {/* What the roll produced, bottom right */}
-                    {shown && !bigDice && shown.total !== 7 && Object.keys(shown.gains).length > 0 && (
-                        <div className="absolute right-4 bottom-4 flex justify-end pointer-events-none">
-                            <div className="rounded-2xl bg-black/70 px-3 py-2 text-2xl max-w-[340px] flex flex-col items-end">
-                                <GainChips gains={shown.gains} players={state.players} />
-                            </div>
-                        </div>
-                    )}
                 </>
             )}
+
+            {/* Bottom right: what the roll produced (with the HUD), above the build costs (always shown) */}
+            <div className="absolute right-4 bottom-4 flex flex-col items-end gap-3 pointer-events-none">
+                {view.hud && shown && !bigDice && shown.total !== 7 && Object.keys(shown.gains).length > 0 && (
+                    <div className="rounded-2xl bg-black/70 px-3 py-2 text-2xl max-w-[340px] flex flex-col items-end">
+                        <GainChips gains={shown.gains} players={state.players} />
+                    </div>
+                )}
+                <BuildCosts />
+            </div>
 
             {/* Rolling dice: two physics dice (src/diceSim.ts) tumble across the map as bare faces (no box), settle
                 side by side in the middle at ROLL_ZOOM x corner size, then shrink back into the top-left corner. The
