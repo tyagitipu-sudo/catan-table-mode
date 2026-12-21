@@ -25,7 +25,6 @@ import {
     placementRoll,
     placementStatus,
     startPlacement,
-    undoPlacementRoll,
     boardSizeForPlayers,
     cycleBuilding,
     defaultPlayers,
@@ -51,7 +50,6 @@ import {
     validateMap,
     type MapDef,
     totals,
-    undoLastRoll,
     type Gains,
     type Point,
     type Resource,
@@ -66,6 +64,8 @@ const STATE_KEY = "catan-table.state.v1";
 const VIEW_KEY = "catan-table.view.v2";
 /** How long the producing hexes pulse and the rest stay dimmed after a roll. */
 const HIGHLIGHT_MS = 8000;
+/** How many changes U can take back (rolls, robber moves, pieces, log entries, a new board...). */
+const UNDO_STEPS = 2;
 /** Loudness of every sound effect: 0.35 = 30% lower than before (was 0.5). */
 const SFX_GAIN = 0.35;
 /** Extra loudness for the dice roll on top of SFX_GAIN (1 = no extra change). */
@@ -258,6 +258,25 @@ function DieFace({ value, size = CORNER_DIE_PX }: { value: number; size?: number
 
 /** Build costs, always shown in the bottom-right corner: each item with one icon per resource card it takes. */
 const BUILD_COST_ORDER: SpendKind[] = ["road", "settlement", "city", "devcard"];
+
+/** A short name for what changed from `before` to `after`, for the undo message. */
+function describeChange(before: TableState, after: TableState): string {
+    if (before.board !== after.board) return "the new board";
+    const rolls = (t: TableState) => t.log.filter((e) => e.kind === "roll");
+    const r = rolls(after);
+    if (r.length !== rolls(before).length) {
+        const e = r[r.length - 1];
+        return e && e.kind === "roll" ? `the roll of ${e.total}` : "a roll";
+    }
+    if (before.robber !== after.robber || before.robberPending !== after.robberPending) return "the robber move";
+    if (before.buildings !== after.buildings) return "the piece change";
+    if (before.log.length !== after.log.length) return "the log entry";
+    if ((before.placement?.rolls.length ?? -1) !== (after.placement?.rolls.length ?? -1) || !before.placement !== !after.placement)
+        return "the placement roll";
+    if (before.nextRoller !== after.nextRoller) return "the change of whose roll is next";
+    if (before.fog !== after.fog) return "the fog reveal";
+    return "the last change";
+}
 
 /** True while the placement order is still being rolled (before the game's first roll). */
 function placementOpen(s: TableState): boolean {
@@ -1150,7 +1169,7 @@ const KEY_HELP: [string, string][] = [
     ["Space", "Roll the dice"],
     ["2-12 then Enter", "Record a real dice roll instead"],
     ["S", "Before the first roll: everyone rolls for who places first (ties re-roll); shows the placement order"],
-    ["U or Ctrl+Z", "Undo the last roll"],
+    ["U or Ctrl+Z", "Undo the last change (roll, robber, piece, log entry, new board); up to 2 steps back"],
     ["← →", "Change whose roll is next"],
     ["R", "Move the robber (Knight card); a 7 does this on its own"],
     ["N", "Shuffle: deal a new board"],
@@ -1373,7 +1392,16 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
     const stateRef = useRef<TableState | null>(null);
     stateRef.current = state;
 
-    const setState = useCallback((next: TableState | null) => {
+    // Undo: the game as it was before each of the last UNDO_STEPS changes made in this window.
+    const history = useRef<TableState[]>([]);
+    const [undoLeft, setUndoLeft] = useState(0);
+    const setState = useCallback((next: TableState | null, record = true) => {
+        const prev = stateRef.current;
+        if (record) {
+            history.current = prev && next && next !== prev ? [...history.current, prev].slice(-UNDO_STEPS) : next ? history.current : [];
+            setUndoLeft(history.current.length);
+        }
+        stateRef.current = next;
         setStateRaw(next);
         try {
             if (next) localStorage.setItem(STATE_KEY, JSON.stringify(next));
@@ -1460,7 +1488,18 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             setSideTotal(null);
             return;
         }
-        if (latest.id === shownRollId) return;
+        if (latest.id === shownRollId) {
+            // Back to the roll already on screen (e.g. the newer one was undone mid-tumble): no dice in the air.
+            setBigDice(null);
+            return;
+        }
+        // An older roll coming back (a newer one was undone) is shown as it was, without a new tumble or sound.
+        if (shownRollId !== null && latest.id < shownRollId) {
+            setBigDice(null);
+            setShownRollId(latest.id);
+            setSideTotal(latest.total);
+            return;
+        }
         const final = latest.dice;
         const reveal = () => {
             setShownRollId(latest.id);
@@ -1472,9 +1511,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 setSevenBanner(true);
             }
         };
-        // An older placement roll coming back (the game's first roll was undone) is shown without a new tumble.
-        const replayed = latestIsPlacement && shownRollId !== null && latest.id < shownRollId;
-        if (!final || replayed) {
+        if (!final) {
             // Real dice typed in: no animation, show the result now.
             setBigDice(null);
             reveal();
@@ -1597,6 +1634,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         return () => {
             cancelled = true;
             if (raf) cancelAnimationFrame(raf);
+            // Stopped mid-roll (undo, new board): clear the dice, or rolling would stay blocked.
+            setBigDice(null);
         };
     }, [latest?.id, loaded]);
 
@@ -1667,19 +1706,17 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
 
     const undo = useCallback(() => {
         const s = stateRef.current;
-        if (!s) return;
-        if (!lastRoll(s) && s.placement) {
-            if (s.placement.rolls.length === 0) {
-                setState(cancelPlacement(s));
-                return say("Placement roll cancelled.");
-            }
-            setState(undoPlacementRoll(s));
-            return say("Last placement roll undone.");
-        }
-        if (!lastRoll(s)) return say("Nothing to undo.");
-        setState(undoLastRoll(s));
+        const prev = history.current[history.current.length - 1];
+        if (!s || !prev) return say("Nothing more to undo (U takes back the last 2 changes).");
+        history.current = history.current.slice(0, -1);
+        setUndoLeft(history.current.length);
+        setState(prev, false);
         setMode("play");
-        say("Last roll undone.");
+        setCode("");
+        setCandidates([]);
+        setTyped("");
+        const left = history.current.length;
+        say(`Undone: ${describeChange(prev, s)}.${left ? ` U once more undoes one more.` : ""}`);
     }, [setState, say]);
 
     const toggleFullscreen = useCallback(() => {
@@ -1978,6 +2015,8 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             const K = k.toUpperCase();
             if (K === "U") return undo();
             if (K === "R") {
+                // After a 7 the robber prompt is already up and cannot be closed: R only says what to do.
+                if (s.robberPending) return say("Move the robber, then type its hex, like 6W. U undoes the 7.");
                 setMode((m) => (m === "robber" ? "play" : "robber"));
                 return;
             }
@@ -2513,7 +2552,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                         </button>
                     ))}
                     <button onClick={undo} className="px-3 py-2 rounded-lg bg-white/10" title="U or Ctrl+Z">
-                        Undo roll (U)
+                        Undo (U){undoLeft ? ` · ${undoLeft}` : ""}
                     </button>
                     <span className="w-full h-px bg-white/15 my-1" />
                     <button
