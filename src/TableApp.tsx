@@ -1087,6 +1087,56 @@ function SetupScreen({
 /* Log panel                                                           */
 /* ------------------------------------------------------------------ */
 
+/** Ways to roll each total with two dice (out of 36). */
+const DICE_WAYS: Record<number, number> = { 2: 1, 3: 2, 4: 3, 5: 4, 6: 5, 7: 6, 8: 5, 9: 4, 10: 3, 11: 2, 12: 1 };
+const TOTALS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/** How often each total has come up this game (bars) against what fair dice would give over as many rolls (white tick). */
+function DiceStats({ state, compact = false }: { state: TableState; compact?: boolean }) {
+    const rolls = state.log.filter((e) => e.kind === "roll");
+    const n = rolls.length;
+    const count: Record<number, number> = {};
+    for (const e of rolls) if (e.kind === "roll") count[e.total] = (count[e.total] || 0) + 1;
+    const expected = (t: number) => (n * DICE_WAYS[t]) / 36;
+    const top = Math.max(1, ...TOTALS.map((t) => Math.max(count[t] || 0, expected(t))));
+    const H = compact ? 70 : 90;
+    return (
+        <div className={compact ? "w-[340px] rounded-2xl bg-black/75 px-3 py-2" : "p-4 border-b border-white/10"}>
+            <div className="flex items-baseline justify-between mb-2">
+                <h3 className="font-semibold whitespace-nowrap">Dice stats</h3>
+                <span className="text-xs opacity-70">
+                    {n} roll{n === 1 ? "" : "s"}
+                    {compact ? " · line = fair average" : " · bars = rolled · lines = fair-dice average"}
+                </span>
+            </div>
+            <div className="flex items-end gap-1" style={{ height: H }}>
+                {TOTALS.map((t) => {
+                    const c = count[t] || 0;
+                    const e = expected(t);
+                    return (
+                        <div key={t} className="relative flex-1 h-full" title={`${t}: rolled ${c}, fair dice average ${e.toFixed(1)}`}>
+                            <div
+                                className="absolute bottom-0 left-0 right-0 rounded-t"
+                                style={{ height: (c / top) * H, background: t === 7 ? "#ff6b6b" : "#50dcff" }}
+                            />
+                            {n > 0 && <div className="absolute left-0 right-0 h-0.5 bg-white" style={{ bottom: (e / top) * H }} />}
+                        </div>
+                    );
+                })}
+            </div>
+            <div className="flex gap-1 mt-1 text-center">
+                {TOTALS.map((t) => (
+                    <div key={t} className="flex-1">
+                        <div className={`text-sm font-bold ${t === 6 || t === 8 ? "text-red-300" : ""}`}>{t}</div>
+                        <div className="text-xs opacity-80">{count[t] || 0}</div>
+                        {!compact && <div className="text-[10px] opacity-50">{n ? expected(t).toFixed(1) : "–"}</div>}
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
 function LogPanel({
     state,
     onSpend,
@@ -1132,6 +1182,7 @@ function LogPanel({
                     </div>
                 ))}
             </div>
+            <DiceStats state={state} />
             <div className="flex-1 overflow-auto p-4 space-y-2 text-sm">
                 {entries.length === 0 && <p className="opacity-60">No rolls yet.</p>}
                 {entries.map((e) => {
@@ -1178,7 +1229,8 @@ const KEY_HELP: [string, string][] = [
     ["P", "Players: 3 → 4 → 5 → 6 (5-6 switches to the big board)"],
     ["G", "Game setup: players, colours, map; keys shown on the screen"],
     ["T", "Track pieces with a mouse (optional)"],
-    ["L", "Game log"],
+    ["L", "Game log (with dice stats)"],
+    ["D", "Show or hide the dice stats on the board: how often each number came up vs fair dice"],
     ["F", "Full screen"],
     ["V then a letter", "Fog of war: reveal the hidden hex with that letter (Shift+V twice reveals all)"],
     ["O", "Rotate the board"],
@@ -1710,7 +1762,7 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
         if (!s || !prev) return say("Nothing more to undo (U takes back the last 2 changes).");
         history.current = history.current.slice(0, -1);
         setUndoLeft(history.current.length);
-        setState(prev, false);
+        setState({ ...prev, showStats: s.showStats }, false); // the stats display is not part of what undo takes back
         setMode("play");
         setCode("");
         setCandidates([]);
@@ -2067,6 +2119,11 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
             if (K === "G") return setSetup(true);
             if (K === "T") return setMode((m) => (m === "pieces" ? "play" : "pieces"));
             if (K === "L") return setShowLog((x) => !x);
+            if (K === "D") {
+                // A display setting, not a game change: not an undo step.
+                setState({ ...s, showStats: !s.showStats }, false);
+                return say(s.showStats ? "Dice stats hidden." : "Dice stats on the board. D hides them.");
+            }
             if ((k === "ArrowRight" || k === "ArrowLeft") && placementOpen(s))
                 return say("The placement roll goes in turn order. U undoes a roll, Esc cancels.");
             if (k === "ArrowRight") return setState({ ...s, nextRoller: (s.nextRoller + 1) % s.players.length });
@@ -2451,11 +2508,15 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                 </div>
             )}
 
-            {view.hud && shown && shown.blocked !== null && shown.blocked === state.robber && !bigDice && (
-                <div className="absolute left-4 bottom-4 rounded-xl bg-black/75 px-4 py-2 text-xl text-red-300 pointer-events-none">
-                    Robber blocks {hexLabel(state.board.hexes[shown.blocked])}
-                </div>
-            )}
+            {/* Bottom left: dice stats (D), with the robber-blocks message under it */}
+            <div className="absolute left-4 bottom-4 flex flex-col items-start gap-3 pointer-events-none">
+                {state.showStats && <DiceStats state={state} compact />}
+                {view.hud && shown && shown.blocked !== null && shown.blocked === state.robber && !bigDice && (
+                    <div className="rounded-xl bg-black/75 px-4 py-2 text-xl text-red-300">
+                        Robber blocks {hexLabel(state.board.hexes[shown.blocked])}
+                    </div>
+                )}
+            </div>
 
             {typed && !projector && (
                 <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/80 px-10 py-6 text-center pointer-events-none">
@@ -2584,6 +2645,12 @@ export default function TableApp({ projector, ready, projectorUrl, sounds }: Tab
                     </button>
                     <button onClick={() => setShowLog(!showLog)} className="px-3 py-2 rounded-lg bg-white/10">
                         Log (L)
+                    </button>
+                    <button
+                        onClick={() => setState({ ...state, showStats: !state.showStats }, false)}
+                        className={`px-3 py-2 rounded-lg ${state.showStats ? "bg-yellow-400 text-black" : "bg-white/10"}`}
+                    >
+                        Dice stats (D)
                     </button>
                     <button onClick={() => setShowHelp(true)} className="px-3 py-2 rounded-lg bg-white/10">
                         Keys (?)

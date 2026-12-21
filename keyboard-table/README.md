@@ -30,7 +30,8 @@ just open `catan-table.html` in Chrome or Edge.
 | N | Shuffle: deal a new board |
 | M | Change map: standard 19-hex board ↔ 5-6 player 30-hex board |
 | P | Players: 3 → 4 → 5 → 6 (5-6 players switches to the big board) |
-| L | Game log |
+| L | Game log, with dice stats |
+| D | Dice stats on the board: how often each number came up vs fair dice |
 | F | Full screen |
 | `J` | Fit to table: corner pins and tile scale (`+` `-`) |
 | O | Rotate the board |

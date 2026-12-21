@@ -115,6 +115,8 @@ export interface TableState {
     /** True after a 7 until the robber is moved. */
     robberPending: boolean;
     nextId: number;
+    /** Show the dice stats chart on the board (D). Saved with the game so the projector window shows it too. */
+    showStats?: boolean;
     /** Start-of-game roll for who places first (absent when not in use). */
     placement?: Placement;
     /**
